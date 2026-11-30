@@ -228,6 +228,7 @@
 
 const Notification = require('../models/Notification');
 const User = require('../models/User');
+const Store = require('../models/Store');
 const BaseService = require('./baseService');
 const { AppError } = require('../middleware/errorHandler');
 
@@ -235,28 +236,61 @@ class NotificationService extends BaseService {
   /**
    * Create a notification
    */
-  async createNotification(userId, storeId, type, title, message, data = {}, priority = 'MEDIUM') {
-    const notification = new Notification({
-      userId,
-      storeId,
-      type,
-      title,
-      message,
-      data,
-      priority,
-      read: false,
-      delivered: false
-    });
+  async createNotification(userId, storeId, type, title, message, data = {}, priority = 'MEDIUM', businessId = null) {
+    try {
+      const normalizedStoreId = storeId?._id || storeId;
+      let resolvedBusinessId =
+        businessId?._id ||
+        businessId ||
+        data?.businessId ||
+        null;
 
-    await notification.save();
+      if (!resolvedBusinessId && normalizedStoreId) {
+        const store = await Store.findById(normalizedStoreId).select('businessId').lean();
+        resolvedBusinessId = store?.businessId || null;
+      }
 
-    // Emit real-time notification
-    const io = require('../server').io;
-    if (io) {
-      io.to(`user-${userId}`).emit('notification', notification);
+      if (!resolvedBusinessId) {
+        console.warn('[NotificationService] Skipping notification: missing businessId', {
+          userId,
+          storeId: normalizedStoreId,
+          type,
+        });
+        return null;
+      }
+
+      const notification = new Notification({
+        businessId: resolvedBusinessId,
+        userId,
+        storeId: normalizedStoreId,
+        type,
+        title,
+        message,
+        data,
+        priority,
+        read: false,
+        delivered: false
+      });
+
+      await notification.save();
+
+      // Emit real-time notification (only if server.js is already loaded)
+      try {
+        const serverPath = require.resolve('../server');
+        const io = require.cache[serverPath]?.exports?.io;
+        if (io) {
+          io.to(`user-${userId}`).emit('notification', notification);
+        }
+      } catch (emitErr) {
+        console.warn('[NotificationService] Socket emit failed:', emitErr?.message);
+      }
+
+      return notification;
+    } catch (err) {
+      console.error('[NotificationService] Failed to create notification:', err?.message);
+      // Notifications are side-effects; never fail the primary business operation
+      return null;
     }
-
-    return notification;
   }
 
   /**
@@ -302,7 +336,8 @@ class NotificationService extends BaseService {
           transactionNumber: transaction.transactionNumber,
           event
         },
-        event === 'cancelled' ? 'HIGH' : 'MEDIUM'
+        event === 'cancelled' ? 'HIGH' : 'MEDIUM',
+        transaction.businessId
       );
     }
   }
@@ -334,7 +369,8 @@ class NotificationService extends BaseService {
           currentStock: inventory.quantity,
           reorderPoint: inventory.reorderPoint
         },
-        'HIGH'
+        'HIGH',
+        inventory.businessId || product.businessId
       );
     }
   }

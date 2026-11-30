@@ -2,9 +2,14 @@ const express = require("express");
 const router = express.Router();
 const notificationController = require("../controllers/notificationController");
 const protect = require("../middleware/auth");
+const storeContext = require('../middleware/storeContext');
+const tenantScope = require('../middleware/tenantScope');
 
 
 router.use(protect);
+router.use(tenantScope);
+router.use(storeContext);
+
 
 
 router.get("/", notificationController.getNotifications);

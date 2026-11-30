@@ -1,85 +1,3 @@
-
-// // routes/reportRoutes.js
-// const express = require("express");
-// const router = express.Router();
-// const reportController = require("../controllers/reportController");
-// const protect = require("../middleware/auth");
-// const rbacMiddleware = require("../middleware/rbac");
-// const rateLimiters = require("../middleware/rateLimit");
-
-// router.use(protect);
-
-// // Sales Report - with PDF export and advanced filters
-// router.get(
-//   "/sales",
-//   rbacMiddleware(["report:generate"]),
-//   // rateLimiters.reports,
-//   reportController.salesReport
-// );
-
-// // Inventory Report - with PDF export
-// router.get(
-//   "/inventory",
-//   rbacMiddleware(["report:generate"]),
-//   // rateLimiters.reports,
-//   reportController.inventoryReport
-// );
-
-// // Financial Report - with PDF export
-// router.get(
-//   "/financial",
-//   rbacMiddleware(["report:generate"]),
-//   // rateLimiters.reports,
-//   reportController.financialReport
-// );
-
-// // Audit Report - with PDF export
-// router.get(
-//   "/audit",
-//   rbacMiddleware(["report:generate", "audit:read"]),
-//   // rateLimiters.reports,
-//   reportController.auditReport
-// );
-
-// // User Performance Report
-// router.get(
-//   "/user-performance",
-//   rbacMiddleware(["report:generate"]),
-//   // rateLimiters.reports,
-//   reportController.userPerformanceReport
-// );
-
-// // Product Performance Report
-// router.get(
-//   "/product-performance",
-//   rbacMiddleware(["report:generate"]),
-//   // rateLimiters.reports,
-//   reportController.productPerformanceReport
-// );
-
-// // Store Comparison Report
-// router.get(
-//   "/store-comparison",
-//   rbacMiddleware(["report:generate"]),
-//   reportController.storeComparisonReport
-// );
-
-// module.exports = router;
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 // routes/reportRoutes.js
 const express = require("express");
 const router = express.Router();
@@ -87,8 +5,16 @@ const reportController = require("../controllers/reportController");
 const protect = require("../middleware/auth");
 const rbacMiddleware = require("../middleware/rbac");
 const rateLimiters = require("../middleware/rateLimit");
+const storeContext = require('../middleware/storeContext');
+const tenantScope = require('../middleware/tenantScope');
+const { requireFeature } = require("../middleware/subscription");
+
 
 router.use(protect);
+router.use(tenantScope);
+router.use(storeContext);
+
+
 
 // Sales Report - with PDF export and advanced filters
 router.get(
@@ -143,6 +69,7 @@ router.get(
   "/audit",
   rbacMiddleware(["report:generate", "audit:read"]),
   // rateLimiters.reports,
+  requireFeature("advancedReports"),
   reportController.auditReport
 );
 
@@ -151,6 +78,7 @@ router.get(
   "/audit/download",
   rbacMiddleware(["report:generate", "audit:read"]),
   // rateLimiters.reports,
+  requireFeature("advancedReports"),
   reportController.downloadAuditReport
 );
 
@@ -159,6 +87,7 @@ router.get(
   "/user-performance",
   rbacMiddleware(["report:generate"]),
   // rateLimiters.reports,
+  requireFeature("advancedReports"),
   reportController.userPerformanceReport
 );
 
@@ -167,6 +96,7 @@ router.get(
   "/user-performance/download",
   rbacMiddleware(["report:generate"]),
   // rateLimiters.reports,
+  requireFeature("advancedReports"),
   reportController.downloadUserPerformanceReport
 );
 
@@ -175,6 +105,7 @@ router.get(
   "/product-performance",
   rbacMiddleware(["report:generate"]),
   // rateLimiters.reports,
+  requireFeature("advancedReports"),
   reportController.productPerformanceReport
 );
 
@@ -183,6 +114,7 @@ router.get(
   "/product-performance/download",
   rbacMiddleware(["report:generate"]),
   // rateLimiters.reports,
+  requireFeature("advancedReports"),
   reportController.downloadProductPerformanceReport
 );
 
@@ -190,6 +122,7 @@ router.get(
 router.get(
   "/store-comparison",
   rbacMiddleware(["report:generate"]),
+  requireFeature("advancedReports"),
   reportController.storeComparisonReport
 );
 
@@ -198,6 +131,7 @@ router.get(
   "/store-comparison/download",
   rbacMiddleware(["report:generate"]),
   // rateLimiters.reports,
+  requireFeature("advancedReports"),
   reportController.downloadStoreComparisonReport
 );
 

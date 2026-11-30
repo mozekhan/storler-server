@@ -4,8 +4,14 @@ const router = express.Router();
 const receiptController = require("../controllers/receiptController");
 const protect = require("../middleware/auth");
 const rbacMiddleware = require("../middleware/rbac");
+const storeContext = require('../middleware/storeContext');
+const tenantScope = require('../middleware/tenantScope');
+
 
 router.use(protect);
+router.use(tenantScope);
+router.use(storeContext);
+
 
 // Get all receipts with pagination
 router.get(

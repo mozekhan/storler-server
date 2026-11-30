@@ -49,9 +49,11 @@ exports.salesReport = async (req, res) => {
       });
     }
 
-    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.user.storeId;
+    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
+    // req.user.storeId;
 
     const filters = {
+      businessId: req.businessId,                   // ✅ Phase 3
       storeId: storeFilter,
       startDate,
       endDate,
@@ -59,7 +61,7 @@ exports.salesReport = async (req, res) => {
       sortBy,
       sortOrder,
       limit: parseInt(limit),
-      offset: parseInt(offset)
+      offset: parseInt(offset),
     };
 
     if (paymentMethods) filters.paymentMethods = paymentMethods.split(',');
@@ -136,9 +138,11 @@ exports.downloadSalesReport = async (req, res) => {
       });
     }
 
-    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.user.storeId;
+    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
+    // req.user.storeId;
 
     const filters = {
+      businessId: req.businessId,
       storeId: storeFilter,
       startDate,
       endDate,
@@ -189,9 +193,11 @@ exports.inventoryReport = async (req, res) => {
     } = req.query;
 
     const category = normalizeObjectId(req.query.category);
-    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.user.storeId;
+    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
+    // req.user.storeId;
 
     const filters = {
+      businessId: req.businessId,
       storeId: storeFilter,
       category,
       lowStockOnly: lowStockOnly === 'true',
@@ -248,9 +254,11 @@ exports.downloadInventoryReport = async (req, res) => {
     } = req.query;
 
     const category = normalizeObjectId(req.query.category);
-    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.user.storeId;
+    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
+    // req.user.storeId;
 
     const filters = {
+      businessId: req.businessId,
       storeId: storeFilter,
       category,
       lowStockOnly: lowStockOnly === 'true',
@@ -306,9 +314,11 @@ exports.financialReport = async (req, res) => {
       });
     }
 
-    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.user.storeId;
+    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
+    // req.user.storeId;
 
     const filters = {
+      businessId: req.businessId,
       storeId: storeFilter,
       startDate,
       endDate,
@@ -374,9 +384,11 @@ exports.downloadFinancialReport = async (req, res) => {
       });
     }
 
-    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.user.storeId;
+    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
+    // req.user.storeId;
 
     const filters = {
+      businessId: req.businessId,
       storeId: storeFilter,
       startDate,
       endDate,
@@ -418,9 +430,11 @@ exports.auditReport = async (req, res) => {
       offset = 0,
     } = req.query;
 
-    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.user.storeId;
+    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
+    // req.user.storeId;
 
     const filters = {
+      businessId: req.businessId,
       storeId: storeFilter,
       startDate,
       endDate,
@@ -464,9 +478,11 @@ exports.downloadAuditReport = async (req, res) => {
       offset = 0,
     } = req.query;
 
-    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.user.storeId;
+    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
+    // req.user.storeId;
 
     const filters = {
+      businessId: req.businessId,
       storeId: storeFilter,
       startDate,
       endDate,
@@ -512,7 +528,8 @@ exports.storeComparisonReport = async (req, res) => {
     const ids = storeIds.split(',');
 
     if (req.user.role !== 'SUPER_ADMIN') {
-      const filteredIds = ids.filter(id => id === req.user.storeId.toString());
+      const filteredIds = ids.filter(id => id === req.activeStoreId.toString());
+        // req.user.storeId.toString());
       if (filteredIds.length === 0) {
         return res.status(403).json({
           success: false,
@@ -522,6 +539,7 @@ exports.storeComparisonReport = async (req, res) => {
     }
 
     const filters = {
+      businessId: req.businessId,
       storeIds: ids,
       startDate,
       endDate,
@@ -574,7 +592,8 @@ exports.downloadStoreComparisonReport = async (req, res) => {
     const ids = storeIds.split(',');
 
     if (req.user.role !== 'SUPER_ADMIN') {
-      const filteredIds = ids.filter(id => id === req.user.storeId.toString());
+      const filteredIds = ids.filter(id => id === req.activeStoreId.toString());
+        // req.user.storeId.toString());
       if (filteredIds.length === 0) {
         return res.status(403).json({
           success: false,
@@ -584,6 +603,7 @@ exports.downloadStoreComparisonReport = async (req, res) => {
     }
 
     const filters = {
+      businessId: req.businessId,
       storeIds: ids,
       startDate,
       endDate,
@@ -621,7 +641,8 @@ exports.userPerformanceReport = async (req, res) => {
       });
     }
 
-    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.user.storeId;
+    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
+    // req.user.storeId;
 
     const report = await ReportService.generateUserPerformanceReport(
       storeFilter,
@@ -656,7 +677,8 @@ exports.downloadUserPerformanceReport = async (req, res) => {
       });
     }
 
-    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.user.storeId;
+    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
+    // req.user.storeId;
 
     const report = await ReportService.generateUserPerformanceReport(
       storeFilter,
@@ -705,7 +727,8 @@ exports.productPerformanceReport = async (req, res) => {
       });
     }
 
-    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.user.storeId;
+    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
+    // req.user.storeId;
 
     
     const report =
@@ -737,7 +760,7 @@ exports.productPerformanceReport = async (req, res) => {
  */
 exports.downloadProductPerformanceReport = async (req, res) => {
   try {
-    const { startDate, endDate, storeId } = req.query;
+    const { startDate, endDate, storeId, category, limit } = req.query;
 
     if (!startDate || !endDate) {
       return res.status(400).json({
@@ -746,12 +769,16 @@ exports.downloadProductPerformanceReport = async (req, res) => {
       });
     }
 
-    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.user.storeId;
+    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
 
     const report = await ReportService.generateProductPerformanceReport(
       storeFilter,
       startDate,
-      endDate
+      endDate,
+      {
+        category,
+        limit: Number(limit) || 100
+      }
     );
     
     // Use the sales report PDF export for product performance

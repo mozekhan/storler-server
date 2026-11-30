@@ -10,6 +10,8 @@ const { createServer } = require('http');
 const { Server } = require('socket.io');
 require('dotenv').config();
 
+const securityConfig = require('./config/security');
+
 const app = express();
 const httpServer = createServer(app);
 const io = new Server(httpServer, {
@@ -18,13 +20,15 @@ const io = new Server(httpServer, {
     credentials: true
   }
 });
+app.set('io', io);
 
 // Middleware
 app.use(helmet());
-app.use(cors({
-  origin: process.env.CORS_ORIGIN,
-  credentials: true
-}));
+app.use(cors(securityConfig.getCorsConfig()));
+// app.use(cors({
+//   origin: process.env.CORS_ORIGIN,
+//   credentials: true
+// }));
 app.use(compression());
 app.use(morgan('combined'));
 app.use(express.json({ limit: '10mb' }));
@@ -34,9 +38,10 @@ app.use(cookieParser());
 // Rate limiting
 const limiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100
+  max: 500
 });
 app.use('/api', limiter);
+app.use(require('./middleware/requestLogger'));
 
 // Database connection
 async function connectDB() {

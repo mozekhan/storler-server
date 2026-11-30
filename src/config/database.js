@@ -1,9 +1,10 @@
 const mongoose = require('mongoose');
 const logger = require('../utils/logger');
 
+
 class Database {
   constructor() {
-    this.isConnected = false;
+    this._isConnected = false;
   }
 
   async connect() {
@@ -27,23 +28,23 @@ class Database {
 
       await mongoose.connect(process.env.MONGODB_URI, options);
       
-      this.isConnected = true;
+      this._isConnected = true;
       logger.info('MongoDB connected successfully');
 
       // Handle connection events
       mongoose.connection.on('error', (error) => {
         logger.error('MongoDB connection error:', error);
-        this.isConnected = false;
+        this._isConnected = false;
       });
 
       mongoose.connection.on('disconnected', () => {
         logger.warn('MongoDB disconnected');
-        this.isConnected = false;
+        this._isConnected = false;
       });
 
       mongoose.connection.on('reconnected', () => {
         logger.info('MongoDB reconnected');
-        this.isConnected = true;
+        this._isConnected = true;
       });
 
       // Graceful shutdown
@@ -59,9 +60,9 @@ class Database {
   }
 
   async disconnect() {
-    if (this.isConnected) {
+    if (this._isConnected) {
       await mongoose.disconnect();
-      this.isConnected = false;
+      this._isConnected = false;
       logger.info('MongoDB disconnected');
     }
   }
@@ -71,7 +72,7 @@ class Database {
   }
 
   isConnected() {
-    return this.isConnected;
+    return this._isConnected;
   }
 }
 

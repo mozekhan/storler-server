@@ -22,6 +22,7 @@ class PDFExportService {
         const doc = new PDFDocument({
           size: options.size || "A4",
           margin: options.margin || 50,
+          bufferPages: true,
           info: {
             Title: "Sales Report",
             Author: "POS System",
@@ -70,6 +71,7 @@ class PDFExportService {
         const doc = new PDFDocument({
           size: options.size || "A4",
           margin: options.margin || 50,
+          bufferPages: true,
           info: {
             Title: "Inventory Report",
             Author: "POS System",
@@ -104,6 +106,7 @@ class PDFExportService {
         const doc = new PDFDocument({
           size: options.size || "A4",
           margin: options.margin || 50,
+          bufferPages: true,
           info: {
             Title: "Financial Report",
             Author: "POS System",
@@ -139,6 +142,7 @@ class PDFExportService {
         const doc = new PDFDocument({
           size: options.size || "A4",
           margin: options.margin || 50,
+          bufferPages: true,
           info: {
             Title: "Audit Report",
             Author: "POS System",
@@ -172,6 +176,7 @@ async exportStoreComparisonReport(data, options = {}) {
       const doc = new PDFDocument({
         size: options.size || 'A4',
         margin: options.margin || 50,
+        bufferPages: true,
         info: {
           Title: 'Store Comparison Report',
           Author: 'POS System',

@@ -3,8 +3,14 @@ const router = express.Router();
 const paymentController = require("../controllers/paymentController");
 const protect = require("../middleware/auth");
 const rbacMiddleware = require("../middleware/rbac");
+const storeContext = require('../middleware/storeContext');
+const tenantScope = require('../middleware/tenantScope');
+
 
 router.use(protect);
+router.use(tenantScope);
+router.use(storeContext);
+
 
 
 router.get(

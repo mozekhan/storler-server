@@ -3,6 +3,7 @@ const { AppError } = require('../middleware/errorHandler');
 const crypto = require('crypto');
 
 class AuditService {
+
   async log(actorId, action, resourceType, resourceId, storeId, details, severity = 'INFO') {
     try {
       const auditLog = new AuditLog({
@@ -42,7 +43,7 @@ class AuditService {
       severity
     } = query;
 
-    const filter = {};
+    const filter = { businessId: options.businessId }; 
 
     if (actorId) filter.actorId = actorId;
     if (action) filter.action = action;

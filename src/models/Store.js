@@ -1,24 +1,29 @@
-const mongoose = require('mongoose');
+const mongoose = require("mongoose");
 
 const storeSchema = new mongoose.Schema({
+  businessId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: "Business",
+    required: true,
+    index: true,
+  },
   name: {
     type: String,
     required: true,
-    trim: true
+    trim: true,
   },
   code: {
     type: String,
     required: true,
-    unique: true,
     uppercase: true,
-    trim: true
+    trim: true,
   },
   address: {
     street: String,
     city: String,
     state: String,
     country: String,
-    zipCode: String
+    zipCode: String,
   },
   phone: String,
   email: String,
@@ -26,25 +31,27 @@ const storeSchema = new mongoose.Schema({
     type: Number,
     default: 0,
     min: 0,
-    max: 100
+    max: 100,
   },
   currency: {
     type: String,
-    default: 'USD'
+    default: "USD",
   },
   timezone: {
     type: String,
-    default: 'UTC'
+    default: "UTC",
   },
   receiptFooter: String,
   isActive: {
     type: Boolean,
-    default: true
+    default: true,
   },
   createdAt: {
     type: Date,
-    default: Date.now
-  }
+    default: Date.now,
+  },
 });
 
-module.exports = mongoose.model('Store', storeSchema);
+storeSchema.index({ businessId: 1, code: 1 }, { unique: true });
+
+module.exports = mongoose.model("Store", storeSchema);

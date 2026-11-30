@@ -1,212 +1,162 @@
-
-// const User = require('../models/User');
-// const AuthService = require('../services/authService');
-
-// /**
-//  * Login user
-//  */
-// exports.login = async (req, res) => {
-//   try {
-//     const { email, password } = req.body;
-//     const result = await AuthService.login(
-//       email,
-//       password,
-//       req.ip,
-//       req.headers['user-agent']
-//     );
-
-//     res.cookie('accessToken', result.accessToken, {
-//       httpOnly: true,
-//       secure: process.env.NODE_ENV === 'production',
-//       sameSite: 'strict',
-//       maxAge: 15 * 60 * 1000
-//     });
-
-//     res.cookie('refreshToken', result.refreshToken, {
-//       httpOnly: true,
-//       secure: process.env.NODE_ENV === 'production',
-//       sameSite: 'strict',
-//       maxAge: 7 * 24 * 60 * 60 * 1000
-//     });
-
-//     res.json({
-//       success: true,
-//       data: result
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message
-//     });
-//   }
-// };
-
-// /**
-//  * Refresh access token
-//  */
-// exports.refreshToken = async (req, res) => {
-//   try {
-//     const refreshToken = req.cookies.refreshToken || req.body.refreshToken;
-//     const result = await AuthService.refreshToken(
-//       refreshToken,
-//       req.ip,
-//       req.headers['user-agent']
-//     );
-
-//     res.cookie('accessToken', result.accessToken, {
-//       httpOnly: true,
-//       secure: process.env.NODE_ENV === 'production',
-//       sameSite: 'strict',
-//       maxAge: 15 * 60 * 1000
-//     });
-
-//     res.cookie('refreshToken', result.refreshToken, {
-//       httpOnly: true,
-//       secure: process.env.NODE_ENV === 'production',
-//       sameSite: 'strict',
-//       maxAge: 7 * 24 * 60 * 60 * 1000
-//     });
-
-//     res.json({
-//       success: true,
-//       data: { accessToken: result.accessToken }
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 401).json({
-//       success: false,
-//       message: error.message
-//     });
-//   }
-// };
-
-// /**
-//  * Logout user
-//  */
-// exports.logout = async (req, res) => {
-//   try {
-//     const refreshToken = req.cookies.refreshToken;
-//     await AuthService.logout(
-//       req.user._id,
-//       refreshToken,
-//       req.ip,
-//       req.headers['user-agent']
-//     );
-
-//     res.clearCookie('accessToken');
-//     res.clearCookie('refreshToken');
-
-//     res.json({
-//       success: true,
-//       message: 'Logged out successfully'
-//     });
-//   } catch (error) {
-//     res.status(500).json({
-//       success: false,
-//       message: error.message
-//     });
-//   }
-// };
-
-// /**
-//  * Get current user
-//  */
-// exports.getCurrentUser = async (req, res) => {
-//   try {
-//     const user = await User.findById(req.user._id)
-//       .populate('storeId')
-//       .select('-password -refreshToken');
-
-//     res.json({
-//       success: true,
-//       data: user
-//     });
-//   } catch (error) {
-//     res.status(500).json({
-//       success: false,
-//       message: error.message
-//     });
-//   }
-// };
-
-// /**
-//  * Change password
-//  */
-// exports.changePassword = async (req, res) => {
-//   try {
-//     const { currentPassword, newPassword } = req.body;
-//     await AuthService.changePassword(
-//       req.user._id,
-//       currentPassword,
-//       newPassword,
-//       req.ip,
-//       req.headers['user-agent']
-//     );
-
-//     res.json({
-//       success: true,
-//       message: 'Password changed successfully'
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message
-//     });
-//   }
-// };
-
-// /**
-//  * Request password reset
-//  */
-// exports.resetPassword = async (req, res) => {
-//   try {
-//     const { email } = req.body;
-//     const result = await AuthService.resetPassword(
-//       email,
-//       req.ip,
-//       req.headers['user-agent']
-//     );
-
-//     res.json({
-//       success: true,
-//       data: result,
-//       message: 'Password reset email sent'
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message
-//     });
-//   }
-// };
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 // ============================================================
 // controllers/authController.js - Authentication controller
 // ============================================================
-
+const crypto = require('crypto');
+const jwt = require('jsonwebtoken');
+const JWTService = require('../config/jwt');
 const User = require('../models/User');
 const AuthService = require('../services/authService');
+const { AppError } = require('../middleware/errorHandler');
+const { validators } = require('../utils/validators');
+const AuditLog = require('../models/AuditLog');
+
+/**
+ * POST /api/auth/register
+ * Public — no auth required.
+ * Body: { firstName, lastName, email, password, phone? }
+ * Returns: { user, accessToken, refreshToken, activeBusiness: null }
+ *
+ * Note: the user has NO business after registration. The client must
+ * call POST /businesses (mobile onboarding or web signup) to create one.
+ */
+exports.register = async (req, res) => {
+  try {
+    const { firstName, lastName, email, password, phone } = req.body;
+
+    // Validate required fields
+    if (!firstName?.trim() || !lastName?.trim() || !email?.trim() || !password) {
+      return res.status(400).json({
+        success: false,
+        message: 'firstName, lastName, email, and password are required',
+      });
+    }
+
+    // Email format
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(email)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid email format',
+      });
+    }
+
+    // Password strength — match the security.js rules
+    if (password.length < 8) {
+      return res.status(400).json({
+        success: false,
+        message: 'Password must be at least 8 characters',
+      });
+    }
+    if (!/[A-Z]/.test(password)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Password must contain an uppercase letter',
+      });
+    }
+    if (!/[a-z]/.test(password)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Password must contain a lowercase letter',
+      });
+    }
+    if (!/\d/.test(password)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Password must contain a number',
+      });
+    }
+
+    // Check duplicate
+    const existing = await User.findOne({ email: email.toLowerCase().trim() });
+    if (existing) {
+      return res.status(409).json({
+        success: false,
+        message: 'An account with this email already exists',
+        error: 'EMAIL_EXISTS',
+      });
+    }
+
+    // Create user — no storeId, no membership, no subscription yet.
+    // The user is inactive-in-workspace until they create a business.
+    const user = await User.create({
+      firstName: firstName.trim(),
+      lastName: lastName.trim(),
+      email: email.toLowerCase().trim(),
+      password,
+      phone: phone?.trim() || '',
+      role: 'SUPER_ADMIN',
+      // ✅ Round 24: no store yet — will be assigned during onboarding
+      storeId: undefined,
+      currentStoreId: undefined,
+      assignedStores: [],
+      isActive: true,
+      onboardingStep: 'registered',
+    });
+
+    // Generate tokens
+    const accessToken = JWTService.generateAccessToken(user._id);
+    const refreshToken = JWTService.generateRefreshToken(user._id);
+
+    user.refreshToken = refreshToken;
+    user.lastLogin = new Date();
+    await user.save();
+
+    // Audit log
+    await AuditLog.create({
+      actorId: user._id,
+      actorRole: user.role,
+      action: 'CREATE',
+      resourceType: 'User',
+      resourceId: user._id,
+      details: {
+        after: { email: user.email, firstName: user.firstName },
+        metadata: {
+          ipAddress: req.ip,
+          userAgent: req.headers['user-agent'],
+          source: 'registration',
+        },
+      },
+    }).catch(() => {});
+
+    // Set cookies (for web clients)
+    res.cookie('accessToken', accessToken, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+      maxAge: 15 * 60 * 1000,
+      path: '/',
+    });
+    res.cookie('refreshToken', refreshToken, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+      maxAge: 7 * 24 * 60 * 60 * 1000,
+      path: '/',
+    });
+
+    // Response
+    const userResponse = user.toObject();
+    delete userResponse.password;
+    delete userResponse.refreshToken;
+
+    res.status(201).json({
+      success: true,
+      data: {
+        user: userResponse,
+        accessToken,
+        refreshToken,
+        activeBusiness: null,   // client must create one
+      },
+      message: 'Account created. Please set up your business.',
+    });
+  } catch (error) {
+    console.error('[register] error:', error);
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
 
 /**
  * Login user - ENHANCED with store context
@@ -237,27 +187,56 @@ exports.login = async (req, res) => {
       .populate('storeId', 'name code')
       .select('-password -refreshToken');
 
+    // res.cookie('accessToken', result.accessToken, {
+    //   httpOnly: true,
+    //   secure: process.env.NODE_ENV === 'production',
+    //   sameSite: 'strict',
+    //   maxAge: 15 * 60 * 1000
+    // });
+
+    // res.cookie('refreshToken', result.refreshToken, {
+    //   httpOnly: true,
+    //   secure: process.env.NODE_ENV === 'production',
+    //   sameSite: 'strict',
+    //   maxAge: 7 * 24 * 60 * 60 * 1000
+    // });
+
+    // res.json({
+    //   success: true,
+    //   data: {
+    //     user: populatedUser,
+    //     accessToken: result.accessToken,
+    //     activeBusiness: result.activeBusiness || null,   // ✅ Phase 3
+    //   },
+    // });
+
+    // ✅ Phase 5: also set cookies so the web dashboard can use
+    // httpOnly cookie auth (safer than localStorage).
     res.cookie('accessToken', result.accessToken, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
-      sameSite: 'strict',
-      maxAge: 15 * 60 * 1000
+      sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+      maxAge: 15 * 60 * 1000,
+      path: '/',
     });
-
     res.cookie('refreshToken', result.refreshToken, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
-      sameSite: 'strict',
-      maxAge: 7 * 24 * 60 * 60 * 1000
+      sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+      maxAge: 7 * 24 * 60 * 60 * 1000,
+      path: '/',
     });
 
     res.json({
       success: true,
       data: {
         user: populatedUser,
-        accessToken: result.accessToken
-      }
+        accessToken: result.accessToken,
+        refreshToken: result.refreshToken,
+        activeBusiness: result.activeBusiness || null,
+      },
     });
+    
   } catch (error) {
     res.status(error.statusCode || 500).json({
       success: false,
@@ -294,7 +273,10 @@ exports.refreshToken = async (req, res) => {
 
     res.json({
       success: true,
-      data: { accessToken: result.accessToken }
+      data: {
+        accessToken: result.accessToken,
+        refreshToken: result.refreshToken,
+      }
     });
   } catch (error) {
     res.status(error.statusCode || 401).json({
@@ -309,7 +291,7 @@ exports.refreshToken = async (req, res) => {
  */
 exports.logout = async (req, res) => {
   try {
-    const refreshToken = req.cookies.refreshToken;
+    const refreshToken = req.cookies.refreshToken || req.body?.refreshToken;
     await AuthService.logout(
       req.user._id,
       refreshToken,
@@ -337,21 +319,22 @@ exports.logout = async (req, res) => {
  */
 exports.getCurrentUser = async (req, res) => {
   try {
-    const user = await User.findById(req.user._id)
-      .populate('storeId', 'name code')
-      .populate('currentStoreId', 'name code')
-      .populate('assignedStores', 'name code')
-      .select('-password -refreshToken');
+    const {
+      _id, firstName, lastName, email, phone, role,
+      storeId, currentStoreId, assignedStores,
+      permissions, activeStoreId, isActive, lastLogin, createdAt,
+    } = req.user;
 
     res.json({
       success: true,
-      data: user
+      data: {
+        _id, firstName, lastName, email, phone, role,
+        storeId, currentStoreId, assignedStores,
+        permissions, activeStoreId, isActive, lastLogin, createdAt,
+      },
     });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: error.message
-    });
+    res.status(500).json({ success: false, message: error.message });
   }
 };
 
@@ -387,16 +370,16 @@ exports.changePassword = async (req, res) => {
 exports.resetPassword = async (req, res) => {
   try {
     const { email } = req.body;
-    const result = await AuthService.resetPassword(
+    await AuthService.resetPassword(
       email,
       req.ip,
       req.headers['user-agent']
     );
 
+    // ✅ Round 5 #5 / 8 #11: same message whether the email exists or not.
     res.json({
       success: true,
-      data: result,
-      message: 'Password reset email sent'
+      message: 'If an account with that email exists, a password reset link has been sent.'
     });
   } catch (error) {
     res.status(error.statusCode || 500).json({

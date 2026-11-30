@@ -1,47 +1,43 @@
-
-// const ProductService = require('../services/productService');
-
-// /**
-//  * Create product
-//  */
-// exports.createProduct = async (req, res) => {
-//   try {
-//     const result = await ProductService.createProduct(
-//       req.body,
-//       req.user._id,
-//       req.user.storeId,
-//       req.ip,
-//       req.headers['user-agent']
-//     );
-
-//     res.status(201).json({
-//       success: true,
-//       data: result,
-//       message: 'Product created successfully'
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message
-//     });
-//   }
-// };
-
-// controllers/productController.js
 const ProductService = require('../services/productService');
+const ProductFieldConfigService = require('../services/productFieldConfigService');
+const SubscriptionService = require('../services/subscriptionService');
 
 /**
  * Create product
  */
 exports.createProduct = async (req, res) => {
   try {
-    const result = await ProductService.createProduct(
+  // ✅ Phase 3: validate custom fields + pricing against business config
+    const validation = await ProductFieldConfigService.validateProductPayload(
+      req.businessId,
       req.body,
-      req.user._id,
-      req.user.storeId,
-      req.ip,
-      req.headers['user-agent']
     );
+    if (!validation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: 'Product validation failed',
+        errors: validation.errors,
+      });
+    }
+
+    // Merge normalized custom fields into the payload
+    const enriched = {
+      ...req.body,
+      customFields: validation.normalized.customFields,
+      customPricing: validation.normalized.customPricing,
+      businessId: req.businessId,
+    };
+
+    const result = await ProductService.createProduct(
+      enriched,
+      req.user._id,
+      req.activeStoreId || req.user.storeId,
+      req.ip,
+      req.headers['user-agent'],
+    );
+
+    // ✅ Phase 3: increment usage counter AFTER successful save
+    await SubscriptionService.incrementUsage(req.businessId, 'products');
 
     res.status(201).json({
       success: true,
@@ -152,8 +148,10 @@ exports.deleteProduct = async (req, res) => {
       req.user._id,
       req.user,
       req.ip,
-      req.headers['user-agent']
+      req.headers['user-agent'],
     );
+    // ✅ Phase 3: decrement usage counter
+    await SubscriptionService.decrementUsage(req.businessId, 'products');
 
     res.json({
       success: true,
@@ -203,7 +201,7 @@ exports.bulkCreateProducts = async (req, res) => {
     const result = await ProductService.bulkCreateProducts(
       products,
       req.user._id,
-      req.user.storeId,
+      req.activeStoreId || req.user.storeId,
       req.ip,
       req.headers['user-agent']
     );

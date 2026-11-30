@@ -1,66 +1,73 @@
-const mongoose = require('mongoose');
+const mongoose = require("mongoose");
 
 const notificationSchema = new mongoose.Schema({
+  businessId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: "Business",
+    required: true,
+    index: true,
+  },
   userId: {
     type: mongoose.Schema.Types.ObjectId,
-    ref: 'User',
-    required: true
+    ref: "User",
+    required: true,
   },
   storeId: {
     type: mongoose.Schema.Types.ObjectId,
-    ref: 'Store',
-    required: true
+    ref: "Store",
+    required: true,
   },
   type: {
     type: String,
-    enum: ['TRANSACTION', 'INVENTORY', 'PAYMENT', 'SYSTEM', 'REPORT'],
-    required: true
+    enum: ["TRANSACTION", "INVENTORY", "PAYMENT", "SYSTEM", "REPORT"],
+    required: true,
   },
   title: {
     type: String,
-    required: true
+    required: true,
   },
   message: {
     type: String,
-    required: true
+    required: true,
   },
   data: {
     type: mongoose.Schema.Types.Mixed,
-    default: {}
+    default: {},
   },
   priority: {
     type: String,
-    enum: ['LOW', 'MEDIUM', 'HIGH', 'URGENT'],
-    default: 'MEDIUM'
+    enum: ["LOW", "MEDIUM", "HIGH", "URGENT"],
+    default: "MEDIUM",
   },
   read: {
     type: Boolean,
-    default: false
+    default: false,
   },
   readAt: Date,
   delivered: {
     type: Boolean,
-    default: false
+    default: false,
   },
   deliveredAt: Date,
   pushSent: {
     type: Boolean,
-    default: false
+    default: false,
   },
   pushSentAt: Date,
   emailSent: {
     type: Boolean,
-    default: false
+    default: false,
   },
   emailSentAt: Date,
   createdAt: {
     type: Date,
-    default: Date.now
-  }
+    default: Date.now,
+  },
 });
 
 notificationSchema.index({ userId: 1, read: 1 });
 notificationSchema.index({ userId: 1, createdAt: -1 });
 notificationSchema.index({ storeId: 1 });
+notificationSchema.index({ businessId: 1, userId: 1, read: 1 });
 
-module.exports = mongoose.model('Notification', notificationSchema);
+module.exports = mongoose.model("Notification", notificationSchema);

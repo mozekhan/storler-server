@@ -19,10 +19,23 @@ const errorHandler = (err, req, res, next) => {
     method: req.method,
     ip: req.ip,
     userId: req.user?._id,
+    businessId: req.businessId,
+    adminId: req.platformAdmin?._id,
     body: req.body,
     query: req.query,
     params: req.params
   });
+
+  // ✅ Phase 7: forward to error tracker
+  try {
+    const tracker = require('./errorTracking');
+    tracker.captureException(err, {
+      path: req.path,
+      method: req.method,
+      userId: req.user?._id,
+      businessId: req.businessId,
+    });
+  } catch {}
 
   // Mongoose validation error
   if (err.name === 'ValidationError') {

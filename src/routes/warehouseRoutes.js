@@ -3,8 +3,16 @@ const router = express.Router();
 const warehouseController = require("../controllers/warehouseController");
 const protect = require("../middleware/auth");
 const rbacMiddleware = require("../middleware/rbac");
+const storeContext = require('../middleware/storeContext');
+const tenantScope = require('../middleware/tenantScope');
+const { requireFeature } = require("../middleware/subscription");
+
 
 router.use(protect);
+router.use(tenantScope);
+router.use(storeContext);
+router.use(requireFeature("warehouseManagement"));
+
 
 router.get(
   "/stats",

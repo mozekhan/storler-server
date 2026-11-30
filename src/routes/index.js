@@ -1,9 +1,12 @@
 const express = require('express');
 const router = express.Router();
 
+const healthController = require('../controllers/healthController');
+
 // Import all route modules
 const authRoutes = require('./authRoutes');
 const userRoutes = require('./userRoutes');
+const businessRoutes = require('./businessRoutes');
 const storeRoutes = require('./storeRoutes');
 const productRoutes = require('./productRoutes');
 const inventoryRoutes = require('./inventoryRoutes');
@@ -14,10 +17,18 @@ const reportRoutes = require('./reportRoutes');
 const receiptRoutes = require('./receiptsRoutes');
 const notificationRoutes = require('./notificationRoutes');
 const adminRoutes = require('./adminRoutes');
+const subscriptionRoutes = require('./subscriptionRoutes');
+const productFieldConfigRoutes = require('./productFieldConfigRoutes');
+const enterpriseRoutes = require('./enterpriseRoutes');
+const platformRoutes = require('./platformRoutes');
+const expenseRoutes =  require('./expenseRoutes');
+const publicRoutes = require('./publicRoutes');
+
 
 // Mount routes
 router.use('/auth', authRoutes);
 router.use('/users', userRoutes);
+router.use('/businesses', businessRoutes);
 router.use('/stores', storeRoutes);
 router.use('/products', productRoutes);
 router.use('/inventory', inventoryRoutes);
@@ -28,15 +39,22 @@ router.use('/reports', reportRoutes);
 router.use('/receipts', receiptRoutes);
 router.use('/notifications', notificationRoutes);
 router.use('/admin', adminRoutes);
+router.use('/subscriptions', subscriptionRoutes);
+router.use('/product-field-config', productFieldConfigRoutes);
+router.use('/enterprise', enterpriseRoutes);
+router.use('/platform', platformRoutes);
+router.use('/expenses', expenseRoutes);
+router.use('/public', publicRoutes);
+
+
+router.post(
+  '/webhooks/revenuecat',
+  express.json({ limit: '1mb' }),
+  require('../controllers/subscriptionPurchaseController').revenueCatWebhook,
+);
 
 // Health check
-router.get('/health', (req, res) => {
-  res.json({
-    success: true,
-    status: 'OK',
-    timestamp: new Date().toISOString(),
-    uptime: process.uptime()
-  });
-});
+router.get('/health', healthController.liveness);
+router.get('/ready', healthController.readiness);
 
 module.exports = router;

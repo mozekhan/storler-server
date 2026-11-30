@@ -361,7 +361,8 @@ exports.getUsers = async (req, res) => {
 
     if (req.user.role !== 'SUPER_ADMIN') {
       // Non-super admin can only see users in their store
-      query.storeId = req.user.storeId;
+      query.storeId = req.activeStoreId;
+      // req.user.storeId;
       
       if (req.user.role !== 'ADMIN') {
         query.role = { $ne: 'ADMIN' };
@@ -437,7 +438,8 @@ exports.getUserById = async (req, res) => {
 
     // Check access
     if (req.user.role !== 'SUPER_ADMIN') {
-      if (user.storeId && user.storeId._id.toString() !== req.user.storeId.toString()) {
+      if (user.storeId && user.storeId._id.toString() !== req.activeStoreId.toString()) {
+      // req.user.storeId.toString()) {
         return res.status(403).json({
           success: false,
           message: 'Access denied'
@@ -660,7 +662,8 @@ exports.updateUser = async (req, res) => {
     }
 
     if (req.user.role !== 'SUPER_ADMIN') {
-      if (user.storeId && user.storeId.toString() !== req.user.storeId.toString()) {
+      if (user.storeId && user.storeId.toString() !== req.activeStoreId.toString()) {
+      // req.user.storeId.toString()) {
         return res.status(403).json({
           success: false,
           message: 'Access denied'
@@ -884,7 +887,8 @@ exports.deleteUser = async (req, res) => {
     }
 
     if (req.user.role !== 'SUPER_ADMIN') {
-      if (user.storeId && user.storeId.toString() !== req.user.storeId.toString()) {
+      if (user.storeId && user.storeId.toString() !== req.activeStoreId.toString()) {
+      // req.user.storeId.toString()) {
         return res.status(403).json({
           success: false,
           message: 'Access denied'

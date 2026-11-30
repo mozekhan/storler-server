@@ -1,6 +1,12 @@
 const mongoose = require("mongoose");
 
 const transactionItemSchema = new mongoose.Schema({
+  businessId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: "Business",
+    required: true,
+    index: true,
+  },
   transactionId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: "Transaction",
@@ -27,6 +33,11 @@ const transactionItemSchema = new mongoose.Schema({
   unitPrice: {
     type: Number,
     required: true,
+    min: 0,
+  },
+  costPrice: {
+    type: Number,
+    default: 0,
     min: 0,
   },
   totalPrice: {

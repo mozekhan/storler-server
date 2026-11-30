@@ -4,8 +4,14 @@ const inventoryController = require("../controllers/inventoryController");
 const protect = require("../middleware/auth");
 const rbacMiddleware = require("../middleware/rbac");
 const rateLimiters = require("../middleware/rateLimit");
+const storeContext = require('../middleware/storeContext');
+const tenantScope = require('../middleware/tenantScope');
+
 
 router.use(protect);
+router.use(tenantScope);
+router.use(storeContext);
+
 
 router.get(
   "/low-stock",

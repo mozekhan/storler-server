@@ -1,862 +1,17 @@
-// const TransactionService = require('../services/transactionService');
-
-// /**
-//  * Create transaction
-//  */
-// exports.createTransaction = async (req, res) => {
-//   try {
-//     const transaction = await TransactionService.createTransaction(
-//       req.user._id,
-//       req.user.storeId,
-//       req.ip,
-//       req.headers['user-agent']
-//     );
-
-//     res.status(201).json({
-//       success: true,
-//       data: transaction
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message
-//     });
-//   }
-// };
-
-// /**
-//  * Add item to transaction
-//  */
-// exports.addItem = async (req, res) => {
-//   try {
-//     const { productId, quantity } = req.body;
-//     const transaction = await TransactionService.addItem(
-//       req.params.id,
-//       req.user._id,
-//       productId,
-//       quantity,
-//       req.ip,
-//       req.headers['user-agent']
-//     );
-
-//     res.json({
-//       success: true,
-//       data: transaction
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message
-//     });
-//   }
-// };
-
-// /**
-//  * Generate sales QR
-//  */
-// exports.generateSalesQR = async (req, res) => {
-//   try {
-//     const result = await TransactionService.generateSalesQR(
-//       req.params.id,
-//       req.user._id,
-//       req.ip,
-//       req.headers['user-agent']
-//     );
-
-//     res.json({
-//       success: true,
-//       data: result
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message
-//     });
-//   }
-// };
-
-// /**
-//  * Process payment
-//  */
-// exports.processPayment = async (req, res) => {
-//   try {
-//     const { paymentMethod, amountPaid } = req.body;
-//     const result = await TransactionService.processPayment(
-//       req.params.id,
-//       req.user._id,
-//       paymentMethod,
-//       amountPaid,
-//       req.ip,
-//       req.headers['user-agent']
-//     );
-
-//     res.json({
-//       success: true,
-//       data: result
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message
-//     });
-//   }
-// };
-
-// /**
-//  * Release stock
-//  */
-// exports.releaseStock = async (req, res) => {
-//   try {
-//     const { releasedItems } = req.body;
-//     const transaction = await TransactionService.releaseStock(
-//       req.params.id,
-//       req.user._id,
-//       releasedItems,
-//       req.ip,
-//       req.headers['user-agent']
-//     );
-
-//     res.json({
-//       success: true,
-//       data: transaction
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message
-//     });
-//   }
-// };
-
-// /**
-//  * Complete transaction
-//  */
-// exports.completeTransaction = async (req, res) => {
-//   try {
-//     const transaction = await TransactionService.completeTransaction(
-//       req.params.id,
-//       req.user._id,
-//       req.ip,
-//       req.headers['user-agent']
-//     );
-
-//     res.json({
-//       success: true,
-//       data: transaction
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message
-//     });
-//   }
-// };
-
-// /**
-//  * Get transaction by ID
-//  */
-// exports.getTransactionById = async (req, res) => {
-//   try {
-//     const transaction = await TransactionService.getTransactionById(
-//       req.params.id,
-//       req.user
-//     );
-
-//     res.json({
-//       success: true,
-//       data: transaction
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message
-//     });
-//   }
-// };
-
-// /**
-//  * Get transactions list
-//  */
-// exports.getTransactions = async (req, res) => {
-//   try {
-//     const result = await TransactionService.getTransactions(req.query, req.user);
-
-//     res.json({
-//       success: true,
-//       data: result
-//     });
-//   } catch (error) {
-//     res.status(500).json({
-//       success: false,
-//       message: error.message
-//     });
-//   }
-// };
-
-// /**
-//  * Validate QR code
-//  */
-// exports.validateQR = async (req, res) => {
-//   try {
-//     const { qrData } = req.body;
-//     if (!qrData) {
-//       return res.status(400).json({
-//         success: false,
-//         message: 'QR data is required'
-//       });
-//     }
-
-//     const result = await TransactionService.validateQRAndGetAction(qrData, req.user);
-
-//     res.json({
-//       success: true,
-//       data: result
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message
-//     });
-//   }
-// };
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-// // controllers/transactionController.js
-// const TransactionService = require("../services/transactionService");
-// const ReceiptService = require("../services/receiptService");
-// const { AppError } = require("../middleware/errorHandler");
-
-// /**
-//  * Create transaction
-//  */
-// exports.createTransaction = async (req, res) => {
-//   try {
-//     const transaction = await TransactionService.createTransaction(
-//       req.user._id,
-//       req.user.storeId,
-//       req.ip,
-//       req.headers["user-agent"],
-//     );
-
-//     res.status(201).json({
-//       success: true,
-//       data: transaction,
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message,
-//     });
-//   }
-// };
-
-// /**
-//  * Add item to transaction (auto-generates Sales QR)
-//  */
-// exports.addItem = async (req, res) => {
-//   try {
-//     const { productId, quantity } = req.body;
-//     const transaction = await TransactionService.addItem(
-//       req.params.id,
-//       req.user._id,
-//       productId,
-//       quantity,
-//       req.ip,
-//       req.headers["user-agent"],
-//     );
-
-//     // Get the QR codes
-//     const qrs = {
-//       salesQR: transaction.salesQR,
-//       salesQRGeneratedAt: transaction.salesQRGeneratedAt,
-//     };
-
-//     res.json({
-//       success: true,
-//       data: {
-//         transaction,
-//         qrCodes: qrs,
-//       },
-//       message: "Item added and Sales QR generated",
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message,
-//     });
-//   }
-// };
-
-// /**
-//  * Add batch items to transaction
-//  */
-// exports.addBatchItems = async (req, res) => {
-//   try {
-//     const { items } = req.body; // Array of { productId, quantity }
-
-//     if (!items || !Array.isArray(items) || items.length === 0) {
-//       return res.status(400).json({
-//         success: false,
-//         message: "Items array is required",
-//       });
-//     }
-
-//     const transaction = await TransactionService.addBatchItems(
-//       req.params.id,
-//       req.user._id,
-//       items,
-//       req.ip,
-//       req.headers["user-agent"],
-//     );
-
-//     res.json({
-//       success: true,
-//       data: transaction,
-//       message: `${items.length} items added successfully`,
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message,
-//     });
-//   }
-// };
-
-// /**
-//  * Create transaction with items in one call
-//  */
-// exports.createTransactionWithItems = async (req, res) => {
-//   try {
-//     const { items } = req.body;
-
-//     if (!items || !Array.isArray(items) || items.length === 0) {
-//       return res.status(400).json({
-//         success: false,
-//         message: "Items array is required",
-//       });
-//     }
-
-//     const result = await TransactionService.createTransactionWithItems(
-//       req.user._id,
-//       req.user.storeId,
-//       items,
-//       req.ip,
-//       req.headers["user-agent"],
-//     );
-
-//     res.status(201).json({
-//       success: true,
-//       data: result,
-//       message: `Transaction created with ${items.length} items`,
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message,
-//     });
-//   }
-// };
-
-// /**
-//  * Generate Sales QR (manual generation)
-//  */
-// exports.generateSalesQR = async (req, res) => {
-//   try {
-//     const result = await TransactionService.generateSalesQR(
-//       req.params.id,
-//       req.user._id,
-//       req.ip,
-//       req.headers["user-agent"],
-//     );
-
-//     res.json({
-//       success: true,
-//       data: result,
-//       message: "Sales QR generated successfully",
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message,
-//     });
-//   }
-// };
-
-// /**
-//  * Process payment (generates Payment QR)
-//  */
-// exports.processPayment = async (req, res) => {
-//   try {
-//     const { paymentMethod, amountPaid, reference, details } = req.body;
-
-//     if (!paymentMethod || !amountPaid) {
-//       return res.status(400).json({
-//         success: false,
-//         message: "Payment method and amount paid are required",
-//       });
-//     }
-
-//     if (amountPaid <= 0) {
-//       return res.status(400).json({
-//         success: false,
-//         message: "Amount paid must be greater than 0",
-//       });
-//     }
-
-//     const result = await TransactionService.processPayment(
-//       req.params.id,
-//       req.user._id,
-//       paymentMethod,
-//       amountPaid,
-//       { reference, details },
-//       req.ip,
-//       req.headers["user-agent"],
-//     );
-
-//     res.json({
-//       success: true,
-//       data: {
-//         transaction: result.transaction,
-//         payment: result.payment,
-//         paymentQR: result.paymentQR,
-//         receiptData: result.receiptData,
-//         change: result.change,
-//       },
-//       message: "Payment processed and Payment QR generated",
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message,
-//     });
-//   }
-// };
-
-// /**
-//  * Release stock (generates Release QR and Invoice QR)
-//  */
-// exports.releaseStock = async (req, res) => {
-//   try {
-//     const { releasedItems } = req.body;
-
-//     if (
-//       !releasedItems ||
-//       !Array.isArray(releasedItems) ||
-//       releasedItems.length === 0
-//     ) {
-//       return res.status(400).json({
-//         success: false,
-//         message: "Released items array is required",
-//       });
-//     }
-
-//     const result = await TransactionService.releaseStock(
-//       req.params.id,
-//       req.user._id,
-//       releasedItems,
-//       req.ip,
-//       req.headers["user-agent"],
-//     );
-
-//     res.json({
-//       success: true,
-//       data: {
-//         transaction: result.transaction,
-//         invoiceNumber: result.invoiceNumber,
-//         releaseQR: result.releaseQR,
-//         invoiceQR: result.invoiceQR,
-//         releaseResults: result.releaseResults,
-//       },
-//       message: "Stock released and QR codes generated",
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message,
-//     });
-//   }
-// };
-
-// /**
-//  * Complete transaction
-//  */
-// exports.completeTransaction = async (req, res) => {
-//   try {
-//     const result = await TransactionService.completeTransaction(
-//       req.params.id,
-//       req.user._id,
-//       req.ip,
-//       req.headers["user-agent"],
-//     );
-
-//     res.json({
-//       success: true,
-//       data: {
-//         transaction: result.transaction,
-//         receiptData: result.receiptData,
-//       },
-//       message: "Transaction completed successfully",
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message,
-//     });
-//   }
-// };
-
-// /**
-//  * Get transaction by ID with receipt
-//  */
-// exports.getTransactionById = async (req, res) => {
-//   try {
-//     const transaction = await TransactionService.getTransactionById(
-//       req.params.id,
-//       req.user,
-//     );
-
-//     res.json({
-//       success: true,
-//       data: {
-//         transaction,
-//         receiptData: transaction.receiptData,
-//       },
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message,
-//     });
-//   }
-// };
-
-// /**
-//  * Get all QR codes for a transaction
-//  */
-// exports.getTransactionQRs = async (req, res) => {
-//   try {
-//     const qrs = await TransactionService.getTransactionQRs(
-//       req.params.id,
-//       req.user,
-//     );
-
-//     res.json({
-//       success: true,
-//       data: qrs,
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message,
-//     });
-//   }
-// };
-
-// /**
-//  * Get transactions list
-//  */
-// exports.getTransactions = async (req, res) => {
-//   try {
-//     const result = await TransactionService.getTransactions(
-//       req.query,
-//       req.user,
-//     );
-
-//     res.json({
-//       success: true,
-//       data: result,
-//     });
-//   } catch (error) {
-//     res.status(500).json({
-//       success: false,
-//       message: error.message,
-//     });
-//   }
-// };
-
-// /**
-//  * Validate QR code
-//  */
-// exports.validateQR = async (req, res) => {
-//   try {
-//     const { qrData } = req.body;
-//     if (!qrData) {
-//       return res.status(400).json({
-//         success: false,
-//         message: "QR data is required",
-//       });
-//     }
-
-//     const result = await TransactionService.validateQRAndGetAction(
-//       qrData,
-//       req.user,
-//     );
-
-//     res.json({
-//       success: true,
-//       data: {
-//         transaction: result.transaction,
-//         qrType: result.qrType,
-//         step: result.step,
-//         nextAction: result.nextAction,
-//         nextStep: result.nextStep,
-//         receiptData: result.receiptData,
-//         isValid: result.isValid,
-//       },
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message,
-//     });
-//   }
-// };
-
-// /**
-//  * Get receipt data
-//  */
-// exports.getReceipt = async (req, res) => {
-//   try {
-//     const transaction = await TransactionService.getTransactionById(
-//       req.params.id,
-//       req.user,
-//     );
-
-//     if (!transaction.receiptData) {
-//       const receiptData = await ReceiptService.generateReceiptData(transaction);
-//       transaction.receiptData = receiptData;
-//       await transaction.save();
-//     }
-
-//     res.json({
-//       success: true,
-//       data: transaction.receiptData,
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message,
-//     });
-//   }
-// };
-
-// /**
-//  * Print receipt (formatted for printing)
-//  */
-// exports.printReceipt = async (req, res) => {
-//   try {
-//     const transaction = await TransactionService.getTransactionById(
-//       req.params.id,
-//       req.user,
-//     );
-
-//     if (!transaction.receiptData) {
-//       const receiptData = await ReceiptService.generateReceiptData(transaction);
-//       transaction.receiptData = receiptData;
-//       await transaction.save();
-//     }
-
-//     const formattedReceipt = ReceiptService.formatReceiptForPrinting(
-//       transaction.receiptData,
-//     );
-
-//     res.json({
-//       success: true,
-//       data: {
-//         receiptData: transaction.receiptData,
-//         formatted: formattedReceipt,
-//       },
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message,
-//     });
-//   }
-// };
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-const TransactionService = require("../services/transactionService");
-const ReceiptService = require("../services/receiptService");
-const { AppError } = require("../middleware/errorHandler");
+// ============================================================
+// controllers/transactionController.js
+// ============================================================
+
+const TransactionService = require('../services/transactionService');
 
 /**
- * Create transaction with items (generates Sales QR)
+ * Get transactions with filters
+ * GET /api/transactions
  */
-// exports.createTransactionWithItems = async (req, res) => {
-//   try {
-//     const { items } = req.body;
-
-//     if (!items || !Array.isArray(items) || items.length === 0) {
-//       return res.status(400).json({
-//         success: false,
-//         message: "Items array is required",
-//       });
-//     }
-
-//     const result = await TransactionService.createTransactionWithItems(
-//       req.user._id,
-//       req.user.storeId,
-//       items,
-//       req.ip,
-//       req.headers["user-agent"],
-//     );
-
-//     res.status(201).json({
-//       success: true,
-//       data: result,
-//       message: `Transaction created with ${items.length} items. Sales QR generated.`,
-//     });
-//   } catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message,
-//     });
-//   }
-// };
-
-/**
- * Create transaction with items (generates Sales QR)
- */
-exports.createTransactionWithItems = async (req, res) => {
+exports.getTransactions = async (req, res) => {
   try {
-    const { items, storeId: requestedStoreId } = req.body;
-
-    if (!items || !Array.isArray(items) || items.length === 0) {
-      return res.status(400).json({
-        success: false,
-        message: "Items array is required",
-      });
-    }
-
-    let storeId;
-
-    // SUPER_ADMIN must use the explicitly selected store
-    if (req.user.role === "SUPER_ADMIN") {
-      storeId =
-        requestedStoreId ||
-        req.user.currentStoreId?._id ||
-        req.user.currentStoreId;
-
-      if (!storeId) {
-        return res.status(400).json({
-          success: false,
-          message: "Store ID is required. Please select a store.",
-        });
-      }
-    } else {
-      // Other users use their assigned store
-      storeId = req.user.storeId?._id || req.user.storeId;
-
-      if (!storeId) {
-        return res.status(400).json({
-          success: false,
-          message: "User is not assigned to a store.",
-        });
-      }
-    }
-
-    const result =
-      await TransactionService.createTransactionWithItems(
-        req.user._id,
-        storeId,
-        items,
-        req.ip,
-        req.headers["user-agent"]
-      );
-
-    res.status(201).json({
-      success: true,
-      data: result,
-      message: `Transaction created with ${items.length} items. Sales QR generated.`,
-    });
-  } catch (error) {
-    console.error("Create transaction error:", error);
-
-    res.status(error.statusCode || 500).json({
-      success: false,
-      message: error.message,
-    });
-  }
-};
-
-/**
- * Scan Sales QR - Show transaction details for payment
- */
-exports.scanSalesQR = async (req, res) => {
-  try {
-    const { qrData } = req.body;
-    
-    if (!qrData) {
-      return res.status(400).json({
-        success: false,
-        message: "QR data is required",
-      });
-    }
-
-    const result = await TransactionService.scanSalesQR(
-      qrData,
-      req.user._id,
-      req.ip,
-      req.headers["user-agent"],
-    );
-
-    res.json({
-      success: true,
-      data: result,
-      message: "Sales QR scanned successfully. Ready for payment.",
-    });
+    const result = await TransactionService.getTransactions(req.query, req.user);
+    res.json({ success: true, data: result });
   } catch (error) {
     res.status(error.statusCode || 500).json({
       success: false,
@@ -866,195 +21,16 @@ exports.scanSalesQR = async (req, res) => {
 };
 
 /**
- * Scan Payment QR - Show transaction details for warehouse release
+ * Get transaction by ID
+ * GET /api/transactions/:id
  */
-exports.scanPaymentQR = async (req, res) => {
+exports.getTransactionById = async (req, res) => {
   try {
-    const { qrData } = req.body;
-    
-    if (!qrData) {
-      return res.status(400).json({
-        success: false,
-        message: "QR data is required",
-      });
-    }
-
-    const result = await TransactionService.scanPaymentQR(
-      qrData,
-      req.user._id,
-      req.ip,
-      req.headers["user-agent"],
-    );
-
-    res.json({
-      success: true,
-      data: result,
-      message: "Payment QR scanned successfully. Ready for warehouse release.",
-    });
-  } 
-  catch (error) {
-    console.error(error);
-
-    res.status(500).json({
-        success: false,
-        message: error.message,
-        stack: error.stack
-    });
-}
-};
-
-/**
- * Scan Release QR - Show transaction details for invoice
- */
-exports.scanReleaseQR = async (req, res) => {
-  try {
-    const { qrData } = req.body;
-    
-    if (!qrData) {
-      return res.status(400).json({
-        success: false,
-        message: "QR data is required",
-      });
-    }
-
-    const result = await TransactionService.scanReleaseQR(
-      qrData,
-      req.user._id,
-      req.ip,
-      req.headers["user-agent"],
-    );
-
-    res.json({
-      success: true,
-      data: result,
-      message: "Release QR scanned successfully. Invoice generated.",
-    });
-  } catch (error) {
-    res.status(error.statusCode || 500).json({
-      success: false,
-      message: error.message,
-    });
-  }
-};
-
-/**
- * Scan Invoice QR - Complete transaction
- */
-exports.scanInvoiceQR = async (req, res) => {
-  try {
-    const { qrData } = req.body;
-    
-    if (!qrData) {
-      return res.status(400).json({
-        success: false,
-        message: "QR data is required",
-      });
-    }
-
-    const result = await TransactionService.scanInvoiceQR(
-      qrData,
-      req.user._id,
-      req.ip,
-      req.headers["user-agent"],
-    );
-
-    res.json({
-      success: true,
-      data: result,
-      message: "Transaction completed successfully!",
-    });
-  } catch (error) {
-    res.status(error.statusCode || 500).json({
-      success: false,
-      message: error.message,
-    });
-  }
-};
-
-/**
- * Process payment and generate Payment QR
- */
-exports.processPayment = async (req, res) => {
-  try {
-    const { paymentMethod, amountPaid, reference, details } = req.body;
-
-    if (!paymentMethod || !amountPaid) {
-      return res.status(400).json({
-        success: false,
-        message: "Payment method and amount paid are required",
-      });
-    }
-
-    if (amountPaid <= 0) {
-      return res.status(400).json({
-        success: false,
-        message: "Amount paid must be greater than 0",
-      });
-    }
-
-    const result = await TransactionService.processPayment(
+    const transaction = await TransactionService.getTransactionById(
       req.params.id,
-      req.user._id,
-      paymentMethod,
-      amountPaid,
-      { reference, details },
-      req.ip,
-      req.headers["user-agent"],
+      req.user
     );
-
-    res.json({
-      success: true,
-      data: {
-        transaction: result.transaction,
-        payment: result.payment,
-        paymentQR: result.paymentQR,
-        receiptData: result.receiptData,
-        change: result.change,
-      },
-      message: "Payment processed and Payment QR generated",
-    });
-  } catch (error) {
-    res.status(error.statusCode || 500).json({
-      success: false,
-      message: error.message,
-    });
-  }
-};
-
-/**
- * Release stock and generate Release QR
- */
-exports.releaseStock = async (req, res) => {
-  try {
-    const { releasedItems } = req.body;
-
-    if (!releasedItems || !Array.isArray(releasedItems) || releasedItems.length === 0) {
-      return res.status(400).json({
-        success: false,
-        message: "Released items array is required",
-      });
-    }
-
-    const result = await TransactionService.releaseStock(
-      req.params.id,
-      req.user._id,
-      releasedItems,
-      req.ip,
-      req.headers["user-agent"],
-    );
-
-    res.json({
-      success: true,
-      data: {
-        transaction: result.transaction,
-        invoiceNumber: result.invoiceNumber,
-        releaseQR: result.releaseQR,
-        releaseResults: result.releaseResults,
-        releaseErrors: result.releaseErrors,
-        receiptData: result.receiptData,
-      },
-      message: "Stock released and Release QR generated",
-    });
+    res.json({ success: true, data: { transaction } });
   } catch (error) {
     res.status(error.statusCode || 500).json({
       success: false,
@@ -1065,17 +41,75 @@ exports.releaseStock = async (req, res) => {
 
 /**
  * Get all QR codes for a transaction
+ * GET /api/transactions/:id/qrs
  */
 exports.getTransactionQRs = async (req, res) => {
   try {
     const qrs = await TransactionService.getTransactionQRs(
       req.params.id,
-      req.user,
+      req.user
+    );
+    res.json({ success: true, data: qrs });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+/**
+ * Create transaction with items (generates Sales QR)
+ * POST /api/transactions/with-items
+ * Body: { items: [{ productId, quantity }], storeId? }
+ */
+exports.createTransactionWithItems = async (req, res) => {
+  try {
+    const { items, storeId } = req.body;
+
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Items array is required',
+      });
+    }
+
+    // Resolve store context: SUPER_ADMIN must pass storeId (or use header);
+    // others are locked to their own store.
+    const targetStoreId =
+      req.user.role === 'SUPER_ADMIN'
+        ? storeId || req.headers['x-store-id'] || req.user.currentStoreId
+        : req.activeStoreId?._id || req.activeStoreId || req.user.storeId?._id || req.user.storeId;
+        // : req.user.storeId?._id || req.user.storeId;
+
+    if (!targetStoreId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Store ID is required',
+      });
+    }
+
+    const transaction = await TransactionService.createTransactionWithItems(
+      req.user._id,
+      targetStoreId,
+      items,
+      req.ip,
+      req.headers['user-agent']
     );
 
-    res.json({
+    // Socket: notify the store
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`store-${targetStoreId}`).emit('transaction-created', {
+        transactionId: transaction._id,
+        transactionNumber: transaction.transactionNumber,
+      });
+    }
+
+    res.status(201).json({
       success: true,
-      data: qrs,
+      data: transaction,
+      message: 'Transaction created and Sales QR generated',
     });
   } catch (error) {
     res.status(error.statusCode || 500).json({
@@ -1086,177 +120,34 @@ exports.getTransactionQRs = async (req, res) => {
 };
 
 /**
- * Validate any QR and determine next action
- */
-// exports.validateQR = async (req, res) => {
-//   try {
-//     const { qrData } = req.body;
-    
-//     if (!qrData) {
-//       return res.status(400).json({
-//         success: false,
-//         message: "QR data is required",
-//       });
-//     }
-
-//     const result = await TransactionService.validateQRAndGetAction(
-//       qrData,
-//       req.user,
-//     );
-
-//     if (!result.isValid) {
-//       return res.status(400).json({
-//         success: false,
-//         message: result.error || "Invalid QR code",
-//       });
-//     }
-
-//     res.json({
-//       success: true,
-//       data: result,
-//     });
-//   } 
-//   catch (error) {
-//     res.status(error.statusCode || 500).json({
-//       success: false,
-//       message: error.message,
-//     });
-//   }
-// };
-
-// controllers/transactionController.js
-
-/**
- * Validate any QR and determine next action
- */
-exports.validateQR = async (req, res) => {
-  try {
-    const { qrData } = req.body;
-    
-    if (!qrData) {
-      return res.status(400).json({
-        success: false,
-        message: "QR data is required",
-      });
-    }
-
-    console.log('[validateQR] Validating QR for user:', req.user._id, 'role:', req.user.role);
-
-    const result = await TransactionService.validateQRAndGetAction(
-      qrData,
-      req.user,
-    );
-
-    // ✅ FIX: Always return a consistent response structure
-    if (!result || !result.isValid) {
-      return res.status(400).json({
-        success: false,
-        message: result?.error || "Invalid QR code",
-        data: result || null,
-      });
-    }
-
-    // ✅ FIX: Ensure transaction has required fields
-    if (!result.transaction || !result.transaction._id) {
-      console.error('[validateQR] Transaction missing required fields:', result);
-      return res.status(500).json({
-        success: false,
-        message: "Invalid transaction data from QR",
-      });
-    }
-
-    // ✅ FIX: Return success with clean data
-    return res.json({
-      success: true,
-      data: {
-        transaction: result.transaction,
-        qrType: result.qrType,
-        nextAction: result.nextAction,
-        nextStep: result.nextStep,
-        receiptData: result.receiptData,
-        isValid: result.isValid,
-        status: result.status,
-        qrStatus: result.qrStatus,
-      },
-    });
-  } catch (error) {
-    console.error('[validateQR] Error:', error);
-    
-    // ✅ FIX: Return proper error response
-    return res.status(error.statusCode || 500).json({
-      success: false,
-      message: error.message || "Failed to validate QR code",
-      error: process.env.NODE_ENV === 'development' ? error.stack : undefined,
-    });
-  }
-};
-
-/**
- * Get transaction by ID with receipt
- */
-exports.getTransactionById = async (req, res) => {
-  try {
-    const transaction = await TransactionService.getTransactionById(
-      req.params.id,
-      req.user,
-    );
-
-    res.json({
-      success: true,
-      data: {
-        transaction,
-        receiptData: transaction.receiptData,
-      },
-    });
-  } catch (error) {
-    res.status(error.statusCode || 500).json({
-      success: false,
-      message: error.message,
-    });
-  }
-};
-
-/**
- * Get transactions list
- */
-exports.getTransactions = async (req, res) => {
-  try {
-    const result = await TransactionService.getTransactions(
-      req.query,
-      req.user,
-    );
-
-    res.json({
-      success: true,
-      data: result,
-    });
-  } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: error.message,
-    });
-  }
-};
-
-/**
- * Add item to transaction (for manual addition)
+ * Add single item to existing transaction
+ * POST /api/transactions/:id/items
+ * Body: { productId, quantity }
+ *
+ * NOTE: transactionService has no addItem method. The item-add workflow
+ * is createTransactionWithItems at creation time. If you need to add
+ * items to a DRAFT transaction, this handler would need a matching
+ * service method — currently returns 501 Not Implemented with a clear
+ * message so the frontend fails loudly, not silently.
  */
 exports.addItem = async (req, res) => {
   try {
     const { productId, quantity } = req.body;
-    const transaction = await TransactionService.addItem(
-      req.params.id,
-      req.user._id,
-      productId,
-      quantity,
-      req.ip,
-      req.headers["user-agent"],
-    );
 
-    res.json({
-      success: true,
-      data: transaction,
-      message: "Item added successfully",
+    if (!productId || !quantity || quantity <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Product ID and a positive quantity are required',
+      });
+    }
+
+    // transactionService.js (Round 19) does NOT expose addItem().
+    // The workflow is: create the transaction with items in a single call.
+    return res.status(501).json({
+      success: false,
+      message:
+        'Adding items to an existing transaction is not supported. ' +
+        'Create the transaction with all items in one call.',
     });
   } catch (error) {
     res.status(error.statusCode || 500).json({
@@ -1267,21 +158,279 @@ exports.addItem = async (req, res) => {
 };
 
 /**
- * Generate Sales QR manually
+ * Manually generate Sales QR
+ * POST /api/transactions/:id/sales-qr
  */
 exports.generateSalesQR = async (req, res) => {
   try {
-    const result = await TransactionService.generateSalesQR(
+    const transaction = await TransactionService.getTransactionById(
       req.params.id,
+      req.user
+    );
+
+    const result = await TransactionService.generateSalesQR(
+      transaction,
       req.user._id,
       req.ip,
-      req.headers["user-agent"],
+      req.headers['user-agent']
     );
 
     res.json({
       success: true,
       data: result,
-      message: "Sales QR generated successfully",
+      message: 'Sales QR generated',
+    });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+/**
+ * Scan Sales QR — Show transaction details for payment
+ * POST /api/transactions/scan/sales
+ * Body: { qrData }
+ */
+exports.scanSalesQR = async (req, res) => {
+  try {
+    const { qrData } = req.body;
+
+    if (!qrData) {
+      return res.status(400).json({
+        success: false,
+        message: 'QR data is required',
+      });
+    }
+
+    const result = await TransactionService.scanSalesQR(
+      qrData,
+      req.user._id,
+      req.ip,
+      req.headers['user-agent']
+    );
+
+    res.json({ success: true, data: result });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+/**
+ * Scan Payment QR — Show transaction details for warehouse release
+ * POST /api/transactions/scan/payment
+ * Body: { qrData }
+ */
+exports.scanPaymentQR = async (req, res) => {
+  try {
+    const { qrData } = req.body;
+    if (!qrData) {
+      return res.status(400).json({
+        success: false,
+        message: 'QR data is required',
+      });
+    }
+
+    const result = await TransactionService.scanPaymentQR(
+      qrData,
+      req.user._id,
+      req.ip,
+      req.headers['user-agent']
+    );
+
+    res.json({ success: true, data: result });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+/**
+ * Scan Release QR — Show transaction details for invoice
+ * POST /api/transactions/scan/release
+ * Body: { qrData }
+ */
+exports.scanReleaseQR = async (req, res) => {
+  try {
+    const { qrData } = req.body;
+    if (!qrData) {
+      return res.status(400).json({
+        success: false,
+        message: 'QR data is required',
+      });
+    }
+
+    const result = await TransactionService.scanReleaseQR(
+      qrData,
+      req.user._id,
+      req.ip,
+      req.headers['user-agent']
+    );
+
+    res.json({ success: true, data: result });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+/**
+ * Scan Invoice QR — Complete transaction
+ * POST /api/transactions/scan/invoice
+ * Body: { qrData }
+ *
+ * NOTE: transactionService.js (Round 19) does NOT expose scanInvoiceQR —
+ * it is commented out. The current releaseStock() call already sets
+ * status to COMPLETED, so the invoice-scan endpoint is unreachable in
+ * the current workflow. Returns 501 with a clear message.
+ */
+exports.scanInvoiceQR = async (req, res) => {
+  return res.status(501).json({
+    success: false,
+    message:
+      'Invoice QR scanning is not implemented. ' +
+      'Transactions are completed during warehouse release.',
+  });
+};
+
+/**
+ * Validate any QR and determine next action (generic)
+ * POST /api/transactions/validate-qr
+ * Body: { qrData }
+ */
+exports.validateQR = async (req, res) => {
+  try {
+    const { qrData } = req.body;
+    if (!qrData) {
+      return res.status(400).json({
+        success: false,
+        message: 'QR data is required',
+      });
+    }
+
+    const result = await TransactionService.validateQRAndGetAction(
+      qrData,
+      req.user
+    );
+
+    // Preserve the service's isValid flag in the HTTP status
+    if (!result.isValid) {
+      return res.status(400).json({
+        success: false,
+        message: result.error || 'Invalid QR code',
+        data: result,
+      });
+    }
+
+    res.json({ success: true, data: result });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+/**
+ * Process payment (generates Payment QR)
+ * POST /api/transactions/:id/payment
+ * Body: { paymentMethod, amountPaid, reference?, details? }
+ */
+exports.processPayment = async (req, res) => {
+  try {
+    const { paymentMethod, amountPaid, reference, details } = req.body;
+
+    if (!paymentMethod || amountPaid === undefined) {
+      return res.status(400).json({
+        success: false,
+        message: 'paymentMethod and amountPaid are required',
+      });
+    }
+
+    if (Number(amountPaid) <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'amountPaid must be greater than 0',
+      });
+    }
+
+    // Include reference so transactionService can pass it to PaymentService
+    // (Round 19 #8 fix — the service accepts reference on the paymentData object)
+    const result = await TransactionService.processPayment(
+      req.params.id,
+      req.user._id,
+      paymentMethod,
+      Number(amountPaid),
+      { reference, ...(details || {}) },
+      req.ip,
+      req.headers['user-agent']
+    );
+
+    const io = req.app.get('io');
+    if (io && result.transaction) {
+      io.to(`store-${result.transaction.storeId}`).emit('transaction-paid', {
+        transactionId: result.transaction._id,
+        paymentId: result.payment?._id,
+      });
+    }
+
+    res.json({
+      success: true,
+      data: result,
+      message: 'Payment processed successfully',
+    });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+/**
+ * Release stock (generates Release + Invoice QR, completes transaction)
+ * POST /api/transactions/:id/release
+ * Body: { releasedItems: [{ productId, quantity }] }
+ */
+exports.releaseStock = async (req, res) => {
+  try {
+    const { releasedItems } = req.body;
+
+    if (!Array.isArray(releasedItems) || releasedItems.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'releasedItems array is required',
+      });
+    }
+
+    const result = await TransactionService.releaseStock(
+      req.params.id,
+      req.user._id,
+      releasedItems,
+      req.ip,
+      req.headers['user-agent']
+    );
+
+    const io = req.app.get('io');
+    if (io && result.transaction) {
+      io.to(`store-${result.transaction.storeId}`).emit('transaction-released', {
+        transactionId: result.transaction._id,
+        invoiceNumber: result.invoiceNumber,
+      });
+    }
+
+    res.json({
+      success: true,
+      data: result,
+      message: 'Stock released successfully',
     });
   } catch (error) {
     res.status(error.statusCode || 500).json({

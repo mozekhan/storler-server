@@ -2,6 +2,7 @@ const crypto = require("crypto");
 const QRCode = require("qrcode");
 const { AppError } = require("../middleware/errorHandler");
 const Transaction = require("../models/Transaction");
+const Store = require("../models/Store");
 
 class QRService {
   constructor() {

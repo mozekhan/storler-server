@@ -1,6 +1,33 @@
 const AuditLog = require('../models/AuditLog');
 const logger = require('../utils/logger');
 
+/**
+ * Deep-redact sensitive fields from an object before it hits the audit log.
+ * Round 1 #22 / 8 #11: req.body contained plaintext passwords.
+ */
+const SENSITIVE_KEY = /password|passwd|pwd|token|secret|authorization|api[_-]?key|credit[_-]?card|cvv|cvc|ssn|pin/i;
+
+const redact = (value, depth = 0) => {
+  if (depth > 6) return '[truncated]';
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    // Trim very long values (base64 images, tokens)
+    return value.length > 500 ? `${value.slice(0, 500)}…` : value;
+  }
+  if (typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.slice(0, 50).map((v) => redact(v, depth + 1));
+
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (SENSITIVE_KEY.test(k)) {
+      out[k] = '***REDACTED***';
+    } else {
+      out[k] = redact(v, depth + 1);
+    }
+  }
+  return out;
+};
+
 const auditMiddleware = (options = {}) => {
   return async (req, res, next) => {
     // Store original end function
@@ -34,11 +61,11 @@ const auditMiddleware = (options = {}) => {
               userAgent: req.headers['user-agent'],
               method: req.method,
               path: req.path,
-              query: req.query,
-              body: req.body,
+              query: redact(req.query),
+              body: redact(req.body),
               statusCode: res.statusCode,
               duration: duration,
-              response: responseBody
+              response: redact(responseBody)
             }
           },
           severity: res.statusCode >= 400 ? 'WARNING' : 'INFO'

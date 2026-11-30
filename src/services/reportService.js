@@ -372,6 +372,7 @@ class ReportService extends BaseService {
    */
   async generateInventoryReport(filters) {
     const {
+      businessId,
       storeId,
       category,
       lowStockOnly = false,
@@ -382,7 +383,7 @@ class ReportService extends BaseService {
       offset = 0,
     } = filters;
 
-    const query = {};
+    const query = { businessId };
     if (storeId) query.storeId = storeId;
     if (category) query.category = category;
 
@@ -520,6 +521,7 @@ class ReportService extends BaseService {
    */
   async generateFinancialReport(filters) {
     const {
+      businessId,
       storeId,
       startDate,
       endDate,
@@ -528,6 +530,7 @@ class ReportService extends BaseService {
     } = filters;
 
     const query = {
+      businessId,
       createdAt: {
         $gte: new Date(startDate),
         $lte: new Date(endDate),
@@ -940,6 +943,7 @@ class ReportService extends BaseService {
    */
   async generateAuditReport(filters) {
     const {
+      businessId,
       storeId,
       startDate,
       endDate,
@@ -951,7 +955,7 @@ class ReportService extends BaseService {
       offset = 0,
     } = filters;
 
-    const query = {};
+    const query = { businessId };
     if (storeId) query.storeId = storeId;
     if (startDate && endDate) {
       query.timestamp = {
@@ -1068,6 +1072,7 @@ class ReportService extends BaseService {
    */
   async generateStoreComparisonReport(filters) {
     const {
+      businessId,
       storeIds,
       startDate,
       endDate,
@@ -1146,6 +1151,7 @@ class ReportService extends BaseService {
       filters: {
         period: { startDate, endDate },
         storeIds,
+        businessId,
         metrics,
       },
     };
@@ -1157,6 +1163,7 @@ class ReportService extends BaseService {
    * Generate product performance report
    */
   async generateProductPerformanceReport(
+    businessId,
     storeId,
     startDate,
     endDate,
@@ -1165,6 +1172,7 @@ class ReportService extends BaseService {
     const { category, limit = 100 } = options;
 
     const query = {
+      businessId,
       // status: "INVOICE_QR",
       status: {
         $in: ["INVOICE_QR", "COMPLETED"],
@@ -1336,6 +1344,7 @@ class ReportService extends BaseService {
    * Generate user performance report
    */
   async generateUserPerformanceReport(
+    businessId,
     storeId,
     startDate,
     endDate,
@@ -1344,6 +1353,7 @@ class ReportService extends BaseService {
     const { role, limit = 100 } = options;
 
     const query = {
+      businessId,
       status: {
         $in: ["INVOICE_QR", "COMPLETED"],
       },
@@ -1416,6 +1426,7 @@ class ReportService extends BaseService {
 
   _buildSalesQuery(filters) {
     const {
+      businessId,
       storeId,
       startDate,
       endDate,
@@ -1428,7 +1439,7 @@ class ReportService extends BaseService {
       status = ["COMPLETED", "INVOICE_QR"],
     } = filters;
 
-    const query = {};
+    const query = { businessId };
 
     if (Array.isArray(status)) {
       query.status = { $in: status };

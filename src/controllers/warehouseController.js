@@ -72,11 +72,12 @@ exports.getReleaseQueue = async (req, res) => {
   try {
     const storeId = req.user.role === 'SUPER_ADMIN' 
       ? req.query.storeId 
-      : req.user.storeId;
+      : req.activeStoreId;
+      // : req.user.storeId;
 
     const limit = parseInt(req.query.limit) || 20;
     
-    const queue = await WarehouseService.getReleaseQueue(storeId, limit);
+    const queue = await WarehouseService.getReleaseQueue(storeId, limit, req.businessId);
 
     res.json({
       success: true,
@@ -97,9 +98,10 @@ exports.getWarehouseStats = async (req, res) => {
   try {
     const storeId = req.user.role === 'SUPER_ADMIN' 
       ? req.query.storeId 
-      : req.user.storeId;
+      : req.activeStoreId;
+      // : req.user.storeId;
 
-    const stats = await WarehouseService.getWarehouseStats(storeId);
+    const stats = await WarehouseService.getWarehouseStats(storeId, req.businessId);
 
     res.json({
       success: true,
@@ -167,7 +169,8 @@ exports.getWarehouseInventoryItem = async (req, res) => {
     const { productId } = req.params;
     const storeId = req.user.role === 'SUPER_ADMIN'
       ? req.query.storeId
-      : req.user.storeId;
+      : req.activeStoreId;
+      // : req.user.storeId;
 
     const inventory = await WarehouseService.getWarehouseInventoryItem(
       productId,
@@ -203,7 +206,8 @@ exports.bulkUpdateLocations = async (req, res) => {
 
     const storeId = req.user.role === 'SUPER_ADMIN'
       ? req.query.storeId
-      : req.user.storeId;
+      : req.activeStoreId;
+      // : req.user.storeId;
 
     const result = await WarehouseService.bulkUpdateLocations(
       updates,

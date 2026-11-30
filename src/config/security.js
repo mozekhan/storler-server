@@ -9,6 +9,19 @@ class SecurityConfig {
     this.saltRounds = 12;
   }
 
+  _deriveKey() {
+    const { hkdfSync } = require('crypto');
+    return Buffer.from(
+      hkdfSync(
+        'sha256',
+        this.encryptionKey,
+        Buffer.alloc(0),       // no salt — key is already high-entropy in prod
+        'store-management-encryption-v1',
+        32
+      )
+    );
+  }
+
   // Helmet configuration
   getHelmetConfig() {
     return helmet({
@@ -125,7 +138,9 @@ class SecurityConfig {
         'X-Requested-With',
         'Accept',
         'Origin',
-        'Access-Control-Allow-Origin'
+        'Access-Control-Allow-Origin',
+        'X-Store-Id',
+        'X-Business-Id'
       ],
       exposedHeaders: ['X-Request-Id', 'X-RateLimit-Limit', 'X-RateLimit-Remaining'],
       maxAge: 86400 // 24 hours
@@ -136,7 +151,7 @@ class SecurityConfig {
   encrypt(data) {
     try {
       const iv = randomBytes(16);
-      const key = Buffer.from(this.encryptionKey.padEnd(32).slice(0, 32));
+      const key = this._deriveKey();
       const cipher = createCipheriv(this.algorithm, key, iv);
       
       let encrypted = cipher.update(JSON.stringify(data), 'utf8', 'hex');
@@ -156,7 +171,7 @@ class SecurityConfig {
   decrypt(encryptedData) {
     try {
       const { encrypted, iv, authTag } = encryptedData;
-      const key = Buffer.from(this.encryptionKey.padEnd(32).slice(0, 32));
+      const key = this._deriveKey();
       const decipher = createDecipheriv(this.algorithm, key, Buffer.from(iv, 'hex'));
       
       decipher.setAuthTag(Buffer.from(authTag, 'hex'));

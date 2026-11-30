@@ -104,16 +104,17 @@ class AdminService extends BaseService {
   /**
    * Get store-specific statistics
    */
-  async getStoreStats(storeId, user) {
-    // Check access
+    async getStoreStats(storeId, user) {
+    // ✅ Phase 3: business-scoped access check
     if (user.role !== 'SUPER_ADMIN' &&
         storeId.toString() !== user.storeId?.toString()) {
       throw new AppError('Access denied', 403);
     }
 
-    const store = await Store.findById(storeId);
+    // Verify the store belongs to the user's business
+    const store = await Store.findOne({ _id: storeId, businessId: user.businessId });
     if (!store) {
-      throw new AppError('Store not found', 404);
+      throw new AppError('Store not found in your business', 404);
     }
 
     const today = new Date();
@@ -216,7 +217,7 @@ class AdminService extends BaseService {
       actorId
     } = query;
 
-    const filter = {};
+    const filter = { businessId: user.businessId };      // ✅ Phase 3
 
     // Check access
     if (user.role !== 'SUPER_ADMIN') {

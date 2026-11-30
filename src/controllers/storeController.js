@@ -10,9 +10,18 @@ const { AppError } = require('../middleware/errorHandler');
  */
 exports.createStore = async (req, res) => {
   try {
+      const businessId = req.businessId;
+       if (!businessId) {
+         return res.status(400).json({
+           success: false,
+           message: 'Business context required',
+         });
+       }
+
     const store = await StoreService.createStore(
       req.body,
       req.user._id,
+      businessId,
       req.ip,
       req.headers['user-agent']
     );
