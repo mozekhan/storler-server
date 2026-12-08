@@ -1,6 +1,12 @@
 // controllers/publicController.js
 const Plan = require('../models/Plan');
 const logger = require('../utils/logger');
+const CatalogueService = require('../services/catalogueService');
+const CataloguePdfService = require('../services/cataloguePdfService');
+const Catalogue = require('../models/Catalogue');
+const QuotationService = require('../services/quotationService');
+const QuotationPdfService = require('../services/quotationPdfService');
+const Quotation = require('../models/Quotation');
 
 /**
  * GET /api/public/plans
@@ -54,5 +60,98 @@ exports.submitContact = async (req, res) => {
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+exports.getPublicCatalogue = async (req, res) => {
+  try {
+    const accept = String(req.headers.accept || '');
+    if (accept.includes('text/html') && !accept.includes('application/json') && req.query.format !== 'json') {
+      const webBase = (process.env.ENTERPRISE_WEB_URL || process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
+      return res.redirect(302, `${webBase}/c/${encodeURIComponent(req.params.token)}`);
+    }
+    const data = await CatalogueService.getPublicCatalogueByToken(req.params.token);
+    res.json({ success: true, data });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
+  }
+};
+
+exports.getPublicCataloguePdf = async (req, res) => {
+  try {
+    const cat = await Catalogue.findOne({ shareToken: req.params.token }).select('_id businessId').lean();
+    if (!cat) {
+      return res.status(404).json({ success: false, message: 'Catalogue link not found' });
+    }
+    const { buffer, filename } = await CataloguePdfService.generatePdfBuffer({
+      businessId: cat.businessId,
+      catalogueId: cat._id,
+      userId: null,
+    });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Content-Length', String(buffer.length));
+    res.send(buffer);
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
+  }
+};
+
+exports.getPublicQuotation = async (req, res) => {
+  try {
+    // If opened directly in a web browser (not an API/XHR JSON call), redirect to the interactive customer quotation page
+    const accept = String(req.headers.accept || '');
+    if (accept.includes('text/html') && !accept.includes('application/json') && req.query.format !== 'json') {
+      const webBase = (process.env.ENTERPRISE_WEB_URL || process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
+      return res.redirect(302, `${webBase}/q/${encodeURIComponent(req.params.token)}`);
+    }
+    const data = await QuotationService.getPublicQuotationByToken(req.params.token);
+    res.json({ success: true, data });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
+  }
+};
+
+exports.getPublicQuotationPdf = async (req, res) => {
+  try {
+    const q = await Quotation.findOne({ shareToken: req.params.token }).select('_id businessId').lean();
+    if (!q) {
+      return res.status(404).json({ success: false, message: 'Quotation link not found' });
+    }
+    const { buffer, filename } = await QuotationPdfService.generatePdfBuffer({
+      businessId: q.businessId,
+      quotationId: q._id,
+      userId: null,
+    });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Content-Length', String(buffer.length));
+    res.send(buffer);
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
+  }
+};
+
+exports.respondPublicQuotation = async (req, res) => {
+  try {
+    const { decision, actorName, reason } = req.body || {};
+    if (!['ACCEPTED', 'REJECTED'].includes(String(decision).toUpperCase())) {
+      return res.status(400).json({ success: false, message: 'Decision must be ACCEPTED or REJECTED' });
+    }
+    const q = await Quotation.findOne({ shareToken: req.params.token }).lean();
+    if (!q) {
+      return res.status(404).json({ success: false, message: 'Quotation link not found' });
+    }
+    const updated = await QuotationService.transitionStatus({
+      businessId: q.businessId,
+      quotationId: q._id,
+      targetStatus: String(decision).toUpperCase(),
+      userId: null,
+      reason: reason || '',
+      actorLabel: actorName || q.customerSnapshot?.name || 'Customer',
+    });
+    res.json({ success: true, data: updated });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
   }
 };

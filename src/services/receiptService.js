@@ -5,6 +5,7 @@ const Counter = require("../models/Counter");
 const BaseService = require("./baseService");
 const QRService = require("./qrService");
 const { AppError } = require("../middleware/errorHandler");
+const { isBusinessOwnerRole } = require("../config/roles");
 const path = require("path");
 const fs = require("fs");
 
@@ -34,8 +35,10 @@ class ReceiptService extends BaseService {
             discountAmount: itemRef.discountAmount || 0,
             discountPercentage: itemRef.discountPercentage || 0,
             warehouseLocation: itemRef.warehouseLocation || {},
-            isReleased: itemRef.isReleased || false,
+            purchasedQuantity: itemRef.quantity || 0,
+            isReleased: Boolean(itemRef.isReleased || (itemRef.releasedQuantity || 0) >= (itemRef.quantity || 0)),
             releasedQuantity: itemRef.releasedQuantity || 0,
+            remainingQuantity: Math.max(0, (itemRef.quantity || 0) - (itemRef.releasedQuantity || 0)),
             product: product._id
               ? {
                   name: product.name,
@@ -58,7 +61,11 @@ class ReceiptService extends BaseService {
           productId: item.productId?._id || item.productId,
           productName: item.productName || "",
           sku: item.sku || "",
+          purchasedQuantity: item.purchasedQuantity || 0,
           quantityReleased: item.quantityReleased || 0,
+          totalReleasedQuantity: item.totalReleasedQuantity || item.quantityReleased || 0,
+          remainingQuantity: item.remainingQuantity ?? 0,
+          releaseBatch: item.releaseBatch || 1,
           unitPrice: item.unitPrice || 0,
           totalPrice: item.totalPrice || 0,
           releasedBy: item.releasedBy?._id || item.releasedBy,
@@ -70,18 +77,41 @@ class ReceiptService extends BaseService {
       },
     );
 
-    // Get store data
+    // Get store & business data
     const store = populatedTransaction.storeId || {};
     const storeAddress = store.address || {};
+    let businessName =
+      populatedTransaction.businessId?.name ||
+      store.businessId?.name ||
+      "";
+    const businessId =
+      populatedTransaction.businessId?._id ||
+      populatedTransaction.businessId ||
+      store.businessId?._id ||
+      store.businessId ||
+      null;
+    if (!businessName && businessId) {
+      try {
+        const Business = require("../models/Business");
+        const biz = await Business.findById(businessId).select("name").lean();
+        if (biz?.name) businessName = biz.name;
+      } catch {}
+    }
 
     const receiptData = {
       receiptType: type,
       generatedAt: new Date().toISOString(),
       version: "1.0",
 
+      business: {
+        id: businessId,
+        name: businessName || "",
+      },
+
       store: {
         id: store._id,
         name: store.name || "Store",
+        businessName: businessName || "",
         address: storeAddress.street || "",
         city: storeAddress.city || "",
         state: storeAddress.state || "",
@@ -108,6 +138,48 @@ class ReceiptService extends BaseService {
 
       items: items,
       releasedItems: releasedItems,
+      remainingItems: items
+        .filter((it) => Number(it.remainingQuantity || 0) > 0)
+        .map((it) => ({
+          productId: it.productId,
+          name: it.name,
+          productName: it.name,
+          sku: it.sku || "",
+          quantityOrdered: Number(it.quantity || 0),
+          quantityReleased: Number(it.releasedQuantity || 0),
+          quantityRemaining: Number(it.remainingQuantity || 0),
+          unitPrice: Number(it.unitPrice || 0),
+          totalPrice: Number((Number(it.remainingQuantity || 0) * Number(it.unitPrice || 0)).toFixed(2)),
+        })),
+      releaseSummary: (() => {
+        const totalPurchasedQty = items.reduce((s, it) => s + Math.max(0, Number(it.quantity || 0)), 0);
+        const totalReleasedQty = items.reduce((s, it) => s + Math.min(Number(it.quantity || 0), Math.max(0, Number(it.releasedQuantity || 0))), 0);
+        const remainingTotalQty = Math.max(0, totalPurchasedQty - totalReleasedQty);
+        const remainingTotalValue = Number(
+          items
+            .reduce(
+              (s, it) =>
+                s +
+                Math.max(0, Number(it.quantity || 0) - Number(it.releasedQuantity || 0)) *
+                  Number(it.unitPrice || 0),
+              0,
+            )
+            .toFixed(2),
+        );
+        const isPartialRelease =
+          populatedTransaction.status === "PARTIALLY_RELEASED" ||
+          populatedTransaction.warehouseStatus === "PARTIAL" ||
+          (totalReleasedQty > 0 && remainingTotalQty > 0);
+        return {
+          warehouseStatus: populatedTransaction.warehouseStatus || (isPartialRelease ? "PARTIAL" : "PENDING"),
+          isPartialRelease,
+          releaseCount: populatedTransaction.releaseCount || 0,
+          totalPurchasedQty,
+          totalReleasedQty,
+          remainingTotalQty,
+          remainingTotalValue,
+        };
+      })(),
 
       summary: {
         subtotal: populatedTransaction.subtotal || 0,
@@ -643,23 +715,40 @@ class ReceiptService extends BaseService {
  
 async getReceiptById(id, user) {
   const receipt = await Receipt.findById(id)
-    .populate("transactionId")
-    .populate("storeId", "name code")
+    .populate(
+      "businessId",
+      "name logoUrl phone email website address registrationNumber currency settings",
+    )
+    .populate("storeId", "name code address phone email receiptFooter")
+    .populate({
+      path: "transactionId",
+      populate: [
+        { path: "items", select: "sku name quantity unitPrice discountAmount discountPercentage taxRate taxAmount totalPrice" },
+        { path: "salesAttendantId", select: "firstName lastName email" },
+        { path: "financeAttendantId", select: "firstName lastName email" },
+        { path: "warehouseStaffId", select: "firstName lastName email" },
+      ],
+    })
     .populate("printedBy", "firstName lastName");
 
   if (!receipt) {
     throw new AppError("Receipt not found", 404);
   }
 
-  // ✅ FIX: Super Admin has unrestricted access
-  if (user.role === "SUPER_ADMIN") {
+  // Enforce business tenant isolation before role/store evaluation
+  const receiptBizId = receipt.businessId?._id || receipt.businessId;
+  if (user.businessId && receiptBizId && String(receiptBizId) !== String(user.businessId)) {
+    throw new AppError("Access denied across business boundaries", 403);
+  }
+
+  if (isBusinessOwnerRole(user.role) || user.effectiveBusinessRole === "BUSINESS_OWNER" || user.role === "ADMIN") {
     return receipt;
   }
 
-  const receiptStoreId = (receipt.storeId?._id || receipt.storeId).toString();
+  const receiptStoreId = (receipt.storeId?._id || receipt.storeId)?.toString();
   const userStoreId = (user.storeId?._id || user.storeId)?.toString();
 
-  if (!userStoreId || receiptStoreId !== userStoreId) {
+  if (!userStoreId || !receiptStoreId || receiptStoreId !== userStoreId) {
     throw new AppError("Access denied", 403);
   }
 
@@ -726,12 +815,14 @@ async getReceiptById(id, user) {
 
     const [receipts, total] = await Promise.all([
       Receipt.find(query)
+        .select("-qrCodeImage -qrPayload -receiptData.qrCodes -receiptData.items -receiptData.releasedItems")
         .populate("transactionId", "transactionNumber totalAmount status")
-        .populate("storeId", "name")
+        .populate("storeId", "name code")
         .populate("printedBy", "firstName lastName")
         .sort({ createdAt: -1 })
         .skip(skip)
-        .limit(limit),
+        .limit(Number(limit))
+        .lean(),
       Receipt.countDocuments(query),
     ]);
 

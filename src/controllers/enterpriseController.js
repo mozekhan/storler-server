@@ -591,7 +591,9 @@ exports.getInventoryOverview = async (req, res) => {
     const businessId = req.businessId;
 
     const match = { businessId: new mongoose.Types.ObjectId(businessId) };
-    if (storeId) match.storeId = new mongoose.Types.ObjectId(storeId);
+    if (storeId && storeId !== "all" && mongoose.Types.ObjectId.isValid(storeId)) {
+      match.storeId = new mongoose.Types.ObjectId(storeId);
+    }
 
     const pipeline = [
       { $match: match },
@@ -632,6 +634,8 @@ exports.getInventoryOverview = async (req, res) => {
         {
           $project: {
             _id: 1,
+            productId: 1,
+            storeId: 1,
             quantity: 1,
             reservedQuantity: 1,
             reorderPoint: 1,
@@ -668,10 +672,15 @@ exports.getInventoryOverview = async (req, res) => {
                 ],
               },
             },
+            rowCount: { $sum: 1 },
           },
         },
       ]),
     ]);
+
+    const totalRows = totals[0]?.rowCount || 0;
+    const safePage = Math.max(1, parseInt(page, 10) || 1);
+    const safeLimit = Math.max(1, parseInt(limit, 10) || 50);
 
     res.json({
       success: true,
@@ -685,8 +694,10 @@ exports.getInventoryOverview = async (req, res) => {
           totalValue: 0,
         },
         pagination: {
-          page: parseInt(page),
-          limit: parseInt(limit),
+          page: safePage,
+          limit: safeLimit,
+          total: totalRows,
+          pages: Math.max(1, Math.ceil(totalRows / safeLimit)),
         },
       },
     });
@@ -702,11 +713,16 @@ exports.getInventoryOverview = async (req, res) => {
  */
 exports.getNotifications = async (req, res) => {
   try {
-    const { unreadOnly, page = 1, limit = 20 } = req.query;
+    const { unreadOnly, storeId, page = 1, limit = 20 } = req.query;
     const businessId = req.businessId;
     const Notification = require("../models/Notification");
 
-    const query = { businessId };
+    const baseScope = { businessId };
+    if (storeId && String(storeId).toLowerCase() !== "all" && mongoose.Types.ObjectId.isValid(storeId)) {
+      baseScope.storeId = storeId;
+    }
+
+    const query = { ...baseScope };
     if (unreadOnly === "true") query.read = false;
 
     const skip = (parseInt(page) - 1) * parseInt(limit);
@@ -719,7 +735,7 @@ exports.getNotifications = async (req, res) => {
         .populate("storeId", "name code")
         .lean(),
       Notification.countDocuments(query),
-      Notification.countDocuments({ businessId, read: false }),
+      Notification.countDocuments({ ...baseScope, read: false }),
     ]);
 
     res.json({
@@ -735,6 +751,71 @@ exports.getNotifications = async (req, res) => {
         },
       },
     });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+exports.markNotificationRead = async (req, res) => {
+  try {
+    const Notification = require("../models/Notification");
+    const updated = await Notification.findOneAndUpdate(
+      { _id: req.params.id, businessId: req.businessId },
+      { $set: { read: true, readAt: new Date() } },
+      { new: true },
+    );
+    if (!updated) {
+      return res.status(404).json({ success: false, message: "Notification not found" });
+    }
+    res.json({ success: true, data: updated });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+exports.markAllNotificationsRead = async (req, res) => {
+  try {
+    const Notification = require("../models/Notification");
+    const { storeId } = req.query;
+    const filter = { businessId: req.businessId, read: false };
+    if (storeId && String(storeId).toLowerCase() !== "all" && mongoose.Types.ObjectId.isValid(storeId)) {
+      filter.storeId = storeId;
+    }
+    const result = await Notification.updateMany(filter, {
+      $set: { read: true, readAt: new Date() },
+    });
+    res.json({ success: true, data: { modifiedCount: result.modifiedCount } });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+exports.clearNotifications = async (req, res) => {
+  try {
+    const Notification = require("../models/Notification");
+    const { storeId } = req.query;
+    const filter = { businessId: req.businessId };
+    if (storeId && String(storeId).toLowerCase() !== "all" && mongoose.Types.ObjectId.isValid(storeId)) {
+      filter.storeId = storeId;
+    }
+    const result = await Notification.deleteMany(filter);
+    res.json({ success: true, data: { deletedCount: result.deletedCount } });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+exports.deleteNotification = async (req, res) => {
+  try {
+    const Notification = require("../models/Notification");
+    const deleted = await Notification.findOneAndDelete({
+      _id: req.params.id,
+      businessId: req.businessId,
+    });
+    if (!deleted) {
+      return res.status(404).json({ success: false, message: "Notification not found" });
+    }
+    res.json({ success: true, message: "Notification deleted" });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }

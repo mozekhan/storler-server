@@ -74,6 +74,7 @@ exports.salesReport = async (req, res) => {
     const report = await ReportService.generateSalesReport(filters);
 
     await AuditLog.create({
+      businessId: req.businessId || req.user?.currentBusinessId || req.user?.businessId,
       actorId: req.user._id,
       actorRole: req.user.role,
       action: 'READ',
@@ -211,6 +212,7 @@ exports.inventoryReport = async (req, res) => {
     const report = await ReportService.generateInventoryReport(filters);
 
     await AuditLog.create({
+      businessId: req.businessId || req.user?.currentBusinessId || req.user?.businessId,
       actorId: req.user._id,
       actorRole: req.user.role,
       action: 'READ',
@@ -329,6 +331,7 @@ exports.financialReport = async (req, res) => {
     const report = await ReportService.generateFinancialReport(filters);
 
     await AuditLog.create({
+      businessId: req.businessId || req.user?.currentBusinessId || req.user?.businessId,
       actorId: req.user._id,
       actorRole: req.user.role,
       action: 'READ',
@@ -549,6 +552,7 @@ exports.storeComparisonReport = async (req, res) => {
     const report = await ReportService.generateStoreComparisonReport(filters);
 
     await AuditLog.create({
+      businessId: req.businessId || req.user?.currentBusinessId || req.user?.businessId,
       actorId: req.user._id,
       actorRole: req.user.role,
       action: 'READ',
@@ -645,6 +649,7 @@ exports.userPerformanceReport = async (req, res) => {
     // req.user.storeId;
 
     const report = await ReportService.generateUserPerformanceReport(
+      req.businessId,
       storeFilter,
       startDate,
       endDate
@@ -681,6 +686,7 @@ exports.downloadUserPerformanceReport = async (req, res) => {
     // req.user.storeId;
 
     const report = await ReportService.generateUserPerformanceReport(
+      req.businessId,
       storeFilter,
       startDate,
       endDate
@@ -733,6 +739,7 @@ exports.productPerformanceReport = async (req, res) => {
     
     const report =
     await ReportService.generateProductPerformanceReport(
+        req.businessId,
         storeFilter,
         startDate,
         endDate,
@@ -772,6 +779,7 @@ exports.downloadProductPerformanceReport = async (req, res) => {
     const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
 
     const report = await ReportService.generateProductPerformanceReport(
+      req.businessId,
       storeFilter,
       startDate,
       endDate,

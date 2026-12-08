@@ -2,6 +2,7 @@ const Transaction = require("../models/Transaction");
 const TransactionItem = require("../models/TransactionItem");
 const Product = require("../models/Product");
 const Store = require("../models/Store");
+const Business = require("../models/Business");
 const Inventory = require("../models/Inventory");
 const BaseService = require("./baseService");
 const QRService = require("./qrService");
@@ -10,6 +11,7 @@ const PaymentService = require("./paymentService");
 const ReceiptService = require("./receiptService");
 const NotificationService = require("./notificationService");
 const { AppError } = require("../middleware/errorHandler");
+const { isBusinessOwnerRole } = require("../config/roles");
 
 class TransactionService extends BaseService {
   // ============================================================
@@ -32,6 +34,7 @@ class TransactionService extends BaseService {
 
     // ✅ Phase 3: derive businessId from the store
     const businessId = store.businessId;
+    const business = await Business.findById(businessId).select("currency").lean();
 
     // Generate transaction number
     const count = await Transaction.countDocuments({ storeId });
@@ -42,6 +45,7 @@ class TransactionService extends BaseService {
       businessId,                                   // ✅ Phase 3
       transactionNumber,
       storeId,
+      currency: business?.currency || store.currency || "NGN",
       salesAttendantId: userId,
       salesTimestamp: new Date(),
       status: "PENDING",
@@ -56,14 +60,29 @@ class TransactionService extends BaseService {
 
     await transaction.save();
 
-    // Process items
-    const { subtotal, taxTotal, addedItems } =
-      await this.processTransactionItems(transaction, items, storeId);
+    // Process items (rollback transaction & reserved stock if any item fails)
+    let subtotal = 0;
+    let taxTotal = 0;
+    let costTotal = 0;
+    let addedItems = [];
+    try {
+      const processed = await this.processTransactionItems(transaction, items, storeId);
+      subtotal = processed.subtotal;
+      taxTotal = processed.taxTotal;
+      costTotal = processed.costTotal;
+      addedItems = processed.addedItems;
+    } catch (itemErr) {
+      await TransactionItem.deleteMany({ transactionId: transaction._id }).catch(() => {});
+      await Transaction.deleteOne({ _id: transaction._id }).catch(() => {});
+      throw itemErr;
+    }
 
     // Update transaction totals
     transaction.subtotal = subtotal;
+    transaction.costTotal = costTotal;
     transaction.taxTotal = taxTotal;
     transaction.totalAmount = subtotal + taxTotal;
+    transaction.balanceDue = transaction.totalAmount;
     await transaction.save();
 
     // Log audit
@@ -109,10 +128,11 @@ class TransactionService extends BaseService {
   async processTransactionItems(transaction, items, storeId) {
     let subtotal = 0;
     let taxTotal = 0;
+    let costTotal = 0;
     const addedItems = [];
 
     for (const item of items) {
-      const { productId, quantity } = item;
+      const { productId, quantity, customPrice, discount, taxRate: customTaxRate } = item;
 
       if (!productId || !quantity || quantity <= 0) continue;
 
@@ -124,15 +144,32 @@ class TransactionService extends BaseService {
       // Reserve inventory
       await InventoryService.reserveStock(productId, storeId, quantity);
 
-      const taxAmount =
-        (product.unitPrice * quantity * (product.taxRate || 0)) / 100;
-      const totalPrice = product.unitPrice * quantity;
+      const effectiveUnitPrice =
+        customPrice !== undefined && customPrice !== null && Number.isFinite(Number(customPrice)) && Number(customPrice) >= 0
+          ? Number(customPrice)
+          : Number(product.unitPrice || 0);
+      const effectiveTaxRate =
+        customTaxRate !== undefined && customTaxRate !== null && Number.isFinite(Number(customTaxRate)) && Number(customTaxRate) >= 0
+          ? Number(customTaxRate)
+          : Number(product.taxRate || 0);
+      const lineDiscount =
+        discount !== undefined && discount !== null && Number.isFinite(Number(discount)) && Number(discount) >= 0
+          ? Number(discount)
+          : 0;
+
+      const grossLine = effectiveUnitPrice * quantity;
+      const totalPrice = Math.max(0, grossLine - lineDiscount);
+      const taxAmount = (totalPrice * effectiveTaxRate) / 100;
+      const unitCost = product.costPrice || 0;
+      const cogsAmount = unitCost * quantity;
 
       const transactionItem = new TransactionItem({
         businessId: transaction.businessId,        // ✅ Phase 3
+        storeId,
         transactionId: transaction._id,
         productId: product._id,
-        costPrice: product.costPrice || 0,         // ✅ Phase 3 / Round 12 #7 — snapshot cost
+        costPrice: unitCost,                       // ✅ Phase 3 / Round 12 #7 — snapshot cost
+        cogsAmount,
 
         sku: product.sku,
         name: product.name,
@@ -145,9 +182,10 @@ class TransactionService extends BaseService {
         unitOfMeasure: product.unitOfMeasure,
 
         quantity,
-        unitPrice: product.unitPrice,
+        unitPrice: effectiveUnitPrice,
+        discountAmount: lineDiscount,
         totalPrice,
-        taxRate: product.taxRate,
+        taxRate: effectiveTaxRate,
         taxAmount,
         warehouseLocation: product.warehouseLocation,
       });
@@ -157,6 +195,7 @@ class TransactionService extends BaseService {
 
       subtotal += totalPrice;
       taxTotal += taxAmount;
+      costTotal += cogsAmount;
       addedItems.push({
         productId: product._id,
         name: product.name,
@@ -165,7 +204,7 @@ class TransactionService extends BaseService {
       });
     }
 
-    return { subtotal, taxTotal, addedItems };
+    return { subtotal, taxTotal, costTotal, addedItems };
   }
 
   /**
@@ -391,11 +430,11 @@ class TransactionService extends BaseService {
     const { transaction, qrType } =
       await QRService.validateAndGetTransaction(qrData);
 
-    if (qrType !== "PAYMENT") {
-      throw new AppError("Invalid QR type for payment scan", 400);
+    if (qrType !== "PAYMENT" && !(qrType === "RELEASE" && transaction.status === "PARTIALLY_RELEASED")) {
+      throw new AppError("Invalid QR type for warehouse release scan", 400);
     }
 
-    if (transaction.status !== "PAYMENT_QR") {
+    if (!["PAYMENT_QR", "PAID", "PARTIALLY_RELEASED"].includes(transaction.status)) {
       throw new AppError(
         `Transaction is not ready for warehouse release. Current status: ${transaction.status}`,
         400,
@@ -610,53 +649,84 @@ class TransactionService extends BaseService {
       throw new AppError("Transaction not found", 404);
     }
 
-    if (transaction.status !== "PAYMENT_QR") {
+    const eligibleStatuses = ["PAYMENT_QR", "PAID", "PARTIALLY_RELEASED"];
+    if (!eligibleStatuses.includes(transaction.status)) {
       throw new AppError(
         `Transaction not ready for release. Current status: ${transaction.status}`,
         400,
       );
     }
 
-    // Process releases
+    const releaseBatch = (transaction.releaseCount || 0) + 1;
+
+    // Process releases (validates against remaining quantity & updates TransactionItem.releasedQuantity)
     const { releaseResults, releaseErrors } = await this.processReleases(
       transaction,
       releasedItems,
       userId,
+      releaseBatch,
     );
 
     if (releaseResults.length === 0) {
-      throw new AppError("No items were released successfully", 400);
+      throw new AppError(
+        releaseErrors[0]?.error || "No items were released successfully",
+        400,
+      );
     }
 
-    // Generate invoice number
-    const invoiceNumber = `INV-${new Date().getFullYear()}-${String(Math.floor(Math.random() * 1000000)).padStart(6, "0")}`;
+    // Calculate cumulative release progress across all transaction items
+    let totalPurchasedQty = 0;
+    let totalReleasedQty = 0;
+    for (const item of transaction.items || []) {
+      totalPurchasedQty += Number(item.quantity || 0);
+      totalReleasedQty += Number(item.releasedQuantity || 0);
+    }
+    const remainingTotalQty = Math.max(0, totalPurchasedQty - totalReleasedQty);
+    const isFullyReleased = remainingTotalQty === 0;
 
-    // Update transaction
-    // Warehouse release
+    // Append batch to cumulative itemsReleased history
     transaction.warehouseStaffId = userId;
     transaction.releaseTimestamp = new Date();
-    transaction.warehouseStatus = "RELEASED";
-    transaction.finalInvoiceNumber = invoiceNumber;
-    transaction.itemsReleased = releaseResults;
+    transaction.releaseCount = releaseBatch;
+    transaction.itemsReleased = [
+      ...(transaction.itemsReleased || []),
+      ...releaseResults,
+    ];
 
-    await transaction.save();
+    let invoiceNumber = transaction.finalInvoiceNumber || "";
 
-    // Generate Release QR
-    await this.generateReleaseQR(transaction, userId, ip, userAgent);
+    if (isFullyReleased) {
+      if (!invoiceNumber) {
+        invoiceNumber = `INV-${new Date().getFullYear()}-${String(Math.floor(Math.random() * 1000000)).padStart(6, "0")}`;
+      }
+      transaction.warehouseStatus = "RELEASED";
+      transaction.finalInvoiceNumber = invoiceNumber;
+      await transaction.save();
 
-    // Generate Invoice QR
-    await this.generateInvoiceQR(transaction, userId, ip, userAgent);
+      await this.generateReleaseQR(transaction, userId, ip, userAgent);
+      await this.generateInvoiceQR(transaction, userId, ip, userAgent);
 
-    transaction.status = "COMPLETED";
-    transaction.completedAt = new Date();
-    transaction.completedBy = userId;
+      transaction.status = "COMPLETED";
+      transaction.completedAt = new Date();
+      transaction.completedBy = userId;
+      await transaction.save();
+    } else {
+      transaction.warehouseStatus = "PARTIAL";
+      transaction.status = "PARTIALLY_RELEASED";
+      await transaction.save();
 
-    await transaction.save();
+      // Generate/refresh Release QR while preserving PARTIALLY_RELEASED status
+      // so scanning either the Payment QR or this Partial Release QR allows releasing the remaining items
+      await this.generateReleaseQR(transaction, userId, ip, userAgent);
+      transaction.status = "PARTIALLY_RELEASED";
+      transaction.warehouseStatus = "PARTIAL";
+      await transaction.save();
+    }
 
-    // Generate receipt data
-    const { receiptData } = await ReceiptService.generateReceiptData(
+    const receiptType = isFullyReleased ? "FINAL" : "RELEASE";
+    const { receiptData, receipt } = await ReceiptService.generateReceiptData(
       transaction,
-      "FINAL",
+      receiptType,
     );
     transaction.receiptData = receiptData;
     await transaction.save();
@@ -671,8 +741,11 @@ class TransactionService extends BaseService {
       transaction.businessId,
       {
         after: {
-          warehouseStatus: "RELEASED",
-          status: "RELEASE_QR",
+          warehouseStatus: transaction.warehouseStatus,
+          status: transaction.status,
+          releaseBatch,
+          isPartialRelease: !isFullyReleased,
+          remainingTotalQty,
           invoiceNumber,
           itemsReleased: releaseResults,
         },
@@ -682,11 +755,17 @@ class TransactionService extends BaseService {
 
     await NotificationService.sendTransactionNotification(
       transaction,
-      "completed",
+      isFullyReleased ? "completed" : "released",
     );
 
     return {
       transaction,
+      receipt,
+      isPartialRelease: !isFullyReleased,
+      releaseBatch,
+      totalPurchasedQty,
+      totalReleasedQty,
+      remainingTotalQty,
       invoiceNumber,
       releaseQR: transaction.releaseQR,
       releaseQRData: transaction.releaseQRData,
@@ -699,49 +778,88 @@ class TransactionService extends BaseService {
   }
 
   /**
-   * Process individual releases
+   * Process individual releases with strict remaining-quantity validation
    */
-  async processReleases(transaction, releasedItems, userId) {
+  async processReleases(transaction, releasedItems, userId, releaseBatch = 1) {
     const releaseResults = [];
     const releaseErrors = [];
+    const targetStoreId = transaction.storeId?._id || transaction.storeId;
 
-    for (const release of releasedItems) {
-      const { productId, quantity } = release;
+    // Aggregate duplicate productId entries in the same batch so cumulative qty is validated strictly
+    const aggregatedMap = new Map();
+    for (const release of releasedItems || []) {
+      const pid = String(release?.productId || "").trim();
+      const qty = Number(release?.quantity || 0);
+      if (!pid || !Number.isFinite(qty) || qty <= 0 || !Number.isInteger(qty)) {
+        releaseErrors.push({ productId: pid || null, error: "Quantity must be a positive whole number" });
+        continue;
+      }
+      aggregatedMap.set(pid, (aggregatedMap.get(pid) || 0) + qty);
+    }
 
-      if (!productId || !quantity || quantity <= 0) {
-        releaseErrors.push({ productId, error: "Invalid quantity" });
+    for (const [productId, qty] of aggregatedMap.entries()) {
+      const item = (transaction.items || []).find((i) => {
+        const pid = i.productId?._id?.toString() || i.productId?.toString();
+        return pid === productId;
+      });
+
+      if (!item) {
+        releaseErrors.push({
+          productId,
+          error: "Product not found in transaction",
+        });
+        continue;
+      }
+
+      const purchasedQty = Math.max(0, Number(item.quantity || 0));
+      const alreadyReleased = Math.max(0, Number(item.releasedQuantity || 0));
+      const remainingBefore = Math.max(0, purchasedQty - alreadyReleased);
+
+      if (remainingBefore <= 0) {
+        releaseErrors.push({
+          productId,
+          error: `${item.name || "Product"} has already been fully released`,
+        });
+        continue;
+      }
+
+      if (qty > remainingBefore) {
+        releaseErrors.push({
+          productId,
+          error: `Cannot release ${qty} of ${item.name || "Product"}; only ${remainingBefore} remaining`,
+        });
         continue;
       }
 
       try {
         const result = await InventoryService.releaseStock(
           productId,
-          transaction.storeId,
-          quantity,
+          targetStoreId,
+          qty,
         );
 
-        const item = transaction.items.find(
-          (i) => i.productId._id.toString() === productId,
-        );
+        const newTotalReleased = Math.min(purchasedQty, alreadyReleased + qty);
+        const remainingAfter = Math.max(0, purchasedQty - newTotalReleased);
 
-        if (item) {
-          releaseResults.push({
-            productId,
-            productName: item.name || "Product",
-            sku: item.sku || "",
-            quantityReleased: quantity,
-            unitPrice: item.unitPrice || 0,
-            totalPrice: (item.unitPrice || 0) * quantity,
-            releasedBy: userId,
-            releasedAt: new Date(),
-            inventoryId: result.inventoryId,
-          });
-        } else {
-          releaseErrors.push({
-            productId,
-            error: "Product not found in transaction",
-          });
-        }
+        item.releasedQuantity = newTotalReleased;
+        item.isReleased = remainingAfter === 0;
+        await item.save();
+
+        releaseResults.push({
+          productId,
+          productName: item.name || "Product",
+          sku: item.sku || "",
+          purchasedQuantity: purchasedQty,
+          quantityReleased: qty,
+          totalReleasedQuantity: newTotalReleased,
+          remainingQuantity: remainingAfter,
+          releaseBatch,
+          unitPrice: Number(item.unitPrice || 0),
+          totalPrice: Number((Number(item.unitPrice || 0) * qty).toFixed(2)),
+          releasedBy: userId,
+          releasedAt: new Date(),
+          inventoryId: result._id || result.inventoryId,
+        });
       } catch (error) {
         releaseErrors.push({ productId, error: error.message });
       }
@@ -791,11 +909,14 @@ class TransactionService extends BaseService {
       console.error("[validateQRAndGetAction] Error extracting store ID:", err);
     }
 
-    // ✅ FIX: Super Admin bypasses store validation
-    if (user.role === "SUPER_ADMIN") {
-      // Super Admin can access any transaction - proceed
+    // ✅ FIX: Business Owners & Super Admins bypass single-store mismatch within their business
+    if (
+      isBusinessOwnerRole(user.role) ||
+      user.role === "SUPER_ADMIN" ||
+      user.effectiveBusinessRole === "BUSINESS_OWNER"
+    ) {
       console.log(
-        "[validateQRAndGetAction] Super Admin accessing transaction:",
+        "[validateQRAndGetAction] Owner/Admin accessing transaction:",
         transaction._id,
       );
     } else {
@@ -837,7 +958,7 @@ class TransactionService extends BaseService {
         if (status === "SALES_QR" || status === "PENDING") {
           nextAction = "PROCEED_TO_PAYMENT";
           nextStep = "PAYMENT";
-        } else if (status === "PAID" || status === "PAYMENT_QR") {
+        } else if (status === "PAID" || status === "PAYMENT_QR" || status === "PARTIALLY_RELEASED") {
           nextAction = "PROCEED_TO_WAREHOUSE";
           nextStep = "RELEASE";
         } else if (status === "COMPLETED") {
@@ -847,7 +968,7 @@ class TransactionService extends BaseService {
         break;
 
       case "PAYMENT":
-        if (status === "PAYMENT_QR" || status === "PAID") {
+        if (status === "PAYMENT_QR" || status === "PAID" || status === "PARTIALLY_RELEASED") {
           nextAction = "PROCEED_TO_WAREHOUSE";
           nextStep = "RELEASE";
         } else if (status === "RELEASE_QR" || status === "COMPLETED") {
@@ -857,7 +978,10 @@ class TransactionService extends BaseService {
         break;
 
       case "RELEASE":
-        if (status === "RELEASE_QR" || status === "COMPLETED") {
+        if (status === "PARTIALLY_RELEASED") {
+          nextAction = "PROCEED_TO_WAREHOUSE";
+          nextStep = "RELEASE";
+        } else if (status === "RELEASE_QR" || status === "COMPLETED") {
           nextAction = "PROCEED_TO_INVOICE";
           nextStep = "INVOICE";
         } else if (status === "INVOICE_QR") {
@@ -955,15 +1079,23 @@ class TransactionService extends BaseService {
       throw new AppError("Transaction not found", 404);
     }
 
-    // ✅ FIX: Super Admin bypasses store validation
-    if (user.role === "SUPER_ADMIN") {
+    // Strict tenant boundary check across all roles (including BUSINESS_OWNER)
+    if (
+      user.businessId &&
+      transaction.businessId &&
+      String(transaction.businessId) !== String(user.businessId)
+    ) {
+      throw new AppError("Access denied across business boundaries", 403);
+    }
+
+    if (isBusinessOwnerRole(user.role) || user.effectiveBusinessRole === "BUSINESS_OWNER" || user.role === "ADMIN") {
       return transaction;
     }
 
     const transactionStoreId = transaction.storeId._id || transaction.storeId;
     const userStoreId = user.storeId?._id || user.storeId;
 
-    if (!transactionStoreId.equals(userStoreId)) {
+    if (!transactionStoreId || !userStoreId || !transactionStoreId.equals(userStoreId)) {
       throw new AppError("Access denied", 403);
     }
 
@@ -982,19 +1114,31 @@ class TransactionService extends BaseService {
       endDate,
       storeId,
       sort,
+      search,
     } = query;
 
    const filter = { businessId: user.businessId };   // ✅ Phase 3
 
-    // ✅ FIX: Super Admin can see all transactions or filter by store
-    if (user.role === "SUPER_ADMIN") {
-      // Super Admin can optionally filter by store
-      if (storeId) {
+    if (search && String(search).trim()) {
+      const escaped = String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const rx = new RegExp(escaped, "i");
+      filter.$or = [{ transactionNumber: rx }, { finalInvoiceNumber: rx }];
+    }
+
+    const canSelectAnyStore =
+      isBusinessOwnerRole(user.role) ||
+      user.role === "ADMIN" ||
+      user.effectiveBusinessRole === "BUSINESS_OWNER";
+
+    if (canSelectAnyStore) {
+      if (storeId && String(storeId).toLowerCase() !== "all") {
         filter.storeId = storeId;
+      } else if (!storeId && user.activeStoreId) {
+        filter.storeId = user.activeStoreId;
       }
     } else {
       // Everyone else is restricted to their own store
-      const userStoreId = user.storeId?._id || user.storeId;
+      const userStoreId = user.activeStoreId || user.storeId?._id || user.storeId;
       if (userStoreId) {
         filter.storeId = userStoreId;
       } else {
@@ -1058,20 +1202,23 @@ class TransactionService extends BaseService {
 
     const [transactions, total] = await Promise.all([
       Transaction.find(filter)
+        .select("-salesQR -paymentQR -releaseQR -invoiceQR -receiptData -auditTrail")
         .populate({
           path: "items",
+          select: "productId name sku quantity releasedQuantity isReleased unitPrice totalPrice taxAmount discountAmount",
           populate: {
             path: "productId",
-            select:
-              "name sku description category brand unitPrice taxRate warehouseLocation",
+            select: "name sku unitPrice",
           },
         })
+        .populate("storeId", "name code")
         .populate("salesAttendantId", "firstName lastName")
         .populate("financeAttendantId", "firstName lastName")
         .populate("warehouseStaffId", "firstName lastName")
         .sort(sortQuery)
         .skip(skip)
-        .limit(Number(limit)),
+        .limit(Number(limit))
+        .lean(),
       Transaction.countDocuments(filter),
     ]);
 

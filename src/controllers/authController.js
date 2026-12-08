@@ -84,7 +84,7 @@ exports.register = async (req, res) => {
       email: email.toLowerCase().trim(),
       password,
       phone: phone?.trim() || '',
-      role: 'SUPER_ADMIN',
+      role: 'BUSINESS_OWNER',
       // ✅ Round 24: no store yet — will be assigned during onboarding
       storeId: undefined,
       currentStoreId: undefined,
@@ -103,6 +103,7 @@ exports.register = async (req, res) => {
 
     // Audit log
     await AuditLog.create({
+      businessId: user.businessId || user.currentBusinessId,
       actorId: user._id,
       actorRole: user.role,
       action: 'CREATE',
@@ -138,6 +139,15 @@ exports.register = async (req, res) => {
     const userResponse = user.toObject();
     delete userResponse.password;
     delete userResponse.refreshToken;
+
+    // Non-blocking welcome email via Resend
+    const emailService = require('../services/emailService');
+    emailService
+      .sendWelcomeEmail({
+        to: user.email,
+        name: user.firstName || user.name || user.email,
+      })
+      .catch(() => {});
 
     res.status(201).json({
       success: true,
@@ -227,6 +237,37 @@ exports.login = async (req, res) => {
       path: '/',
     });
 
+    // Resolve subscription summary for web/mobile portal routing
+    let subscriptionSummary = null;
+    if (result.activeBusiness?._id) {
+      try {
+        const SubscriptionService = require('../services/subscriptionService');
+        const ent = await SubscriptionService.resolveBusinessEntitlements(result.activeBusiness._id);
+        subscriptionSummary = {
+          planCode: ent.planCode || 'FREE',
+          planName: ent.planName || ent.planCode || 'Free',
+          status: ent.status || (ent.isActive ? 'ACTIVE' : 'EXPIRED'),
+          isActive: Boolean(ent.isActive),
+          hasEnterpriseDashboard: Boolean(ent.isActive && ent.hasFeature('enterpriseDashboard')),
+        };
+      } catch (_) {
+        subscriptionSummary = null;
+      }
+    }
+
+    // Non-blocking security sign-in alert email via Resend
+    const emailService = require('../services/emailService');
+    if (populatedUser?.email) {
+      emailService
+        .sendLoginAlertEmail({
+          to: populatedUser.email,
+          name: populatedUser.firstName || populatedUser.name || populatedUser.email,
+          ipAddress: req.ip,
+          userAgent: req.headers['user-agent'],
+        })
+        .catch(() => {});
+    }
+
     res.json({
       success: true,
       data: {
@@ -234,6 +275,7 @@ exports.login = async (req, res) => {
         accessToken: result.accessToken,
         refreshToken: result.refreshToken,
         activeBusiness: result.activeBusiness || null,
+        subscription: subscriptionSummary,
       },
     });
     
@@ -351,6 +393,16 @@ exports.changePassword = async (req, res) => {
       req.ip,
       req.headers['user-agent']
     );
+
+    const emailService = require('../services/emailService');
+    if (req.user?.email) {
+      emailService
+        .sendPasswordChangedEmail({
+          to: req.user.email,
+          name: req.user.firstName || req.user.name || req.user.email,
+        })
+        .catch(() => {});
+    }
 
     res.json({
       success: true,

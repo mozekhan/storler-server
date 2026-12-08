@@ -5,8 +5,10 @@ const Transaction = require("../models/Transaction");
 const BaseService = require("./baseService");
 const { AppError } = require("../middleware/errorHandler");
 const AuditLog = require("../models/AuditLog");
+const StockMovement = require("../models/StockMovement");
 const Store = require("../models/Store");
 const User = require("../models/User");
+const ProductImageJob = require("../models/ProductImageJob");
 
 class ProductService extends BaseService {
   /**
@@ -34,6 +36,14 @@ async createProduct(productData, userId, userStoreId, ip, userAgent) {
     businessId,          // ✅ Phase 3
     customFields,        // ✅ Phase 3
     customPricing,       // ✅ Phase 3
+    imageUrl,
+    originalImageUrl,
+    originalPublicId,
+    enhancedImageUrl,
+    enhancedPublicId,
+    activeImageVersion,
+    enhancementStyle,
+    lastJobId,
   } = productData;
   const user = await User.findById(userId);
   if (!user) {
@@ -109,9 +119,24 @@ async createProduct(productData, userId, userStoreId, ip, userAgent) {
     isActive: true,
     customFields: customFields || {},              // ✅ Phase 3
     customPricing: customPricing || {},            // ✅ Phase 3
+    imageUrl: (activeImageVersion === 'ENHANCED' && enhancedImageUrl) ? enhancedImageUrl : (imageUrl || originalImageUrl || undefined),
+    originalImageUrl: originalImageUrl || imageUrl || undefined,
+    originalPublicId: originalPublicId || undefined,
+    enhancedImageUrl: enhancedImageUrl || undefined,
+    enhancedPublicId: enhancedPublicId || undefined,
+    activeImageVersion: activeImageVersion || (enhancedImageUrl ? 'ENHANCED' : (originalImageUrl || imageUrl ? 'ORIGINAL' : 'NONE')),
+    enhancementStyle: enhancementStyle || 'AUTO STUDIO',
+    lastJobId: lastJobId || undefined,
   });
 
   await product.save();
+
+  if (lastJobId) {
+    await ProductImageJob.updateOne(
+      { _id: lastJobId, businessId },
+      { $set: { productId: product._id, productName: product.name } },
+    ).catch(() => {});
+  }
 
   // Create initial inventory
     const inventory = new Inventory({
@@ -120,11 +145,32 @@ async createProduct(productData, userId, userStoreId, ip, userAgent) {
     storeId: targetStoreId,
     quantity: initialQuantity,
     reservedQuantity: 0,
+    averageCost: costPrice || 0,
     reorderPoint: minStockLevel || 5,
     warehouseLocation: warehouseLocation || {},
     lastCounted: initialQuantity > 0 ? new Date() : null,
+    lastRestockedAt: initialQuantity > 0 ? new Date() : null,
   });
   await inventory.save();
+
+  if (initialQuantity > 0) {
+    await StockMovement.create({
+      businessId,
+      storeId: targetStoreId,
+      productId: product._id,
+      inventoryId: inventory._id,
+      type: "OPENING",
+      quantityDelta: initialQuantity,
+      beforeQuantity: 0,
+      afterQuantity: initialQuantity,
+      unitCost: costPrice || 0,
+      totalCost: (costPrice || 0) * initialQuantity,
+      referenceType: "Product",
+      referenceId: product._id,
+      reason: "Initial stock on product creation",
+      performedBy: userId,
+    }).catch(() => {});
+  }
 
   // Log audit
   await this.auditLog(
@@ -201,14 +247,21 @@ async createProduct(productData, userId, userStoreId, ip, userAgent) {
 
     const filter = { businessId: user.businessId };   // ✅ Phase 3 tenant scope
 
-    // Super admin can see all stores or filter by store
-    if (user.role === "SUPER_ADMIN") {
-      if (storeId) {
+    const canSelectAnyStore =
+      user.role === "SUPER_ADMIN" ||
+      user.role === "BUSINESS_OWNER" ||
+      user.role === "ADMIN" ||
+      user.effectiveBusinessRole === "BUSINESS_OWNER";
+
+    if (canSelectAnyStore) {
+      if (storeId && String(storeId).toLowerCase() !== "all") {
         filter.storeId = storeId;
+      } else if (!storeId && user.activeStoreId) {
+        filter.storeId = user.activeStoreId;
       }
     } else {
-      // Non-super admins can only see their store's products
-      filter.storeId = user.storeId || user.activeStoreId;
+      // Non-owner/admin staff only see their store's products
+      filter.storeId = user.activeStoreId || user.storeId;
     }
 
     if (category) filter.category = category;
@@ -248,33 +301,39 @@ async createProduct(productData, userId, userStoreId, ip, userAgent) {
     const skipAfterStock = (parseInt(page) - 1) * parseInt(limit);
     const sortAfterStock = { [sortBy]: sortOrder === "desc" ? -1 : 1 };
 
-    products = await Product.find(filter)
-      .populate("storeId", "name code")
-      .sort(sortAfterStock)
-      .skip(skipAfterStock)
-      .limit(parseInt(limit));
+    const [foundProducts, total] = await Promise.all([
+      Product.find(filter)
+        .select("-imageHistory -imageMetadata")
+        .populate("storeId", "name code")
+        .sort(sortAfterStock)
+        .skip(skipAfterStock)
+        .limit(parseInt(limit))
+        .lean(),
+      Product.countDocuments(filter),
+    ]);
+    products = foundProducts;
 
-    // Get inventory for the page rows only
+    // Get inventory for the page rows only (O(1) Map lookup)
     const productIds = products.map((p) => p._id);
-    let inventoryData = [];
+    const inventoryByProduct = new Map();
     if (productIds.length > 0) {
       const inventoryQuery = { productId: { $in: productIds } };
       if (filter.storeId) inventoryQuery.storeId = filter.storeId;
       else if (user.storeId) inventoryQuery.storeId = user.storeId;
-      inventoryData = await Inventory.find(inventoryQuery);
+      const inventoryData = await Inventory.find(inventoryQuery).lean();
+      for (const inv of inventoryData) {
+        inventoryByProduct.set(String(inv.productId), inv);
+      }
     }
 
     const productsWithInventory = products.map((product) => {
-      const inventory = inventoryData.find(
-        (inv) => inv.productId.toString() === product._id.toString(),
-      );
+      const inventory = inventoryByProduct.get(String(product._id));
       return {
-        ...product.toObject(),
+        ...product,
+        stockQuantity: inventory?.quantity ?? 0,
         inventory: inventory || { quantity: 0, reservedQuantity: 0 },
       };
     });
-
-    const total = await Product.countDocuments(filter);
 
     return {
       products: productsWithInventory,
@@ -391,6 +450,11 @@ async getProductById(productId, user) {
       "minStockLevel",
       "maxStockLevel",
       "unitOfMeasure",
+      "imageUrl",
+      "originalImageUrl",
+      "enhancedImageUrl",
+      "activeImageVersion",
+      "enhancementStyle",
     ];
 
     allowedUpdates.forEach((field) => {

@@ -26,5 +26,9 @@ router.get('/consolidated-financials', enterpriseController.getConsolidatedFinan
 router.get('/staff', enterpriseController.getStaff);
 router.get('/inventory-overview', enterpriseController.getInventoryOverview);
 router.get('/notifications', enterpriseController.getNotifications);
+router.put('/notifications/read-all', enterpriseController.markAllNotificationsRead);
+router.put('/notifications/:id/read', enterpriseController.markNotificationRead);
+router.delete('/notifications/:id', enterpriseController.deleteNotification);
+router.delete('/notifications', enterpriseController.clearNotifications);
 
 module.exports = router;

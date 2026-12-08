@@ -49,6 +49,7 @@ const auditMiddleware = (options = {}) => {
       // Log if audit is enabled for this route
       if (options.enabled !== false) {
         const auditData = {
+          businessId: req.businessId || req.user?.currentBusinessId || req.user?.businessId,
           actorId: req.user?._id,
           actorRole: req.user?.role,
           action: req.method,

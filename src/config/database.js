@@ -15,15 +15,15 @@ class Database {
 
     try {
       const options = {
-        useNewUrlParser: true,
-        useUnifiedTopology: true,
-        maxPoolSize: 10,
-        minPoolSize: 2,
+        maxPoolSize: Number(process.env.MONGO_MAX_POOL_SIZE || 50),
+        minPoolSize: Number(process.env.MONGO_MIN_POOL_SIZE || 5),
+        maxIdleTimeMS: 30000,
         socketTimeoutMS: 45000,
         serverSelectionTimeoutMS: 5000,
         family: 4,
         retryWrites: true,
-        retryReads: true
+        retryReads: true,
+        compressors: ['zlib'],
       };
 
       await mongoose.connect(process.env.MONGODB_URI, options);

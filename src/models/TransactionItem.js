@@ -7,6 +7,10 @@ const transactionItemSchema = new mongoose.Schema({
     required: true,
     index: true,
   },
+  storeId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: "Store",
+  },
   transactionId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: "Transaction",
@@ -17,6 +21,7 @@ const transactionItemSchema = new mongoose.Schema({
     ref: "Product",
     required: true,
   },
+  variantSku: String,
   sku: {
     type: String,
     required: true,
@@ -96,6 +101,21 @@ const transactionItemSchema = new mongoose.Schema({
     type: Number,
     default: 0,
   },
+  taxType: {
+    type: String,
+    enum: ["STANDARD", "EXEMPT", "ZERO_RATED"],
+    default: "STANDARD",
+  },
+  returnedQuantity: {
+    type: Number,
+    default: 0,
+    min: 0,
+  },
+  cogsAmount: {
+    type: Number,
+    default: 0,
+    min: 0,
+  },
   createdAt: {
     type: Date,
     default: Date.now,
@@ -104,5 +124,9 @@ const transactionItemSchema = new mongoose.Schema({
 
 transactionItemSchema.index({ transactionId: 1 });
 transactionItemSchema.index({ productId: 1 });
+transactionItemSchema.index({ businessId: 1, productId: 1, createdAt: -1 });
+transactionItemSchema.index({ businessId: 1, storeId: 1, createdAt: -1 });
+transactionItemSchema.index({ businessId: 1, category: 1, createdAt: -1 });
+transactionItemSchema.index({ businessId: 1, transactionId: 1 });
 
 module.exports = mongoose.model("TransactionItem", transactionItemSchema);

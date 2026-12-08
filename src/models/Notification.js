@@ -19,7 +19,7 @@ const notificationSchema = new mongoose.Schema({
   },
   type: {
     type: String,
-    enum: ["TRANSACTION", "INVENTORY", "PAYMENT", "SYSTEM", "REPORT"],
+    enum: ["TRANSACTION", "INVENTORY", "PAYMENT", "SYSTEM", "REPORT", "PRODUCT_STUDIO", "DOCUMENT"],
     required: true,
   },
   title: {
@@ -69,5 +69,8 @@ notificationSchema.index({ userId: 1, read: 1 });
 notificationSchema.index({ userId: 1, createdAt: -1 });
 notificationSchema.index({ storeId: 1 });
 notificationSchema.index({ businessId: 1, userId: 1, read: 1 });
+notificationSchema.index({ businessId: 1, createdAt: -1 });
+notificationSchema.index({ businessId: 1, read: 1, createdAt: -1 });
+notificationSchema.index({ businessId: 1, storeId: 1, read: 1, createdAt: -1 });
 
 module.exports = mongoose.model("Notification", notificationSchema);

@@ -1,23 +1,14 @@
 // middleware/tenantScope.js
 //
-// ✅ Phase 2: resolve req.businessId for every authenticated request.
-// Runs AFTER protect and AFTER storeContext (or independently, since
-// business > store in the hierarchy).
-//
-// Resolution priority:
-//   1. ?businessId query
-//   2. body.businessId
-//   3. X-Business-Id header
-//   4. user's first OWNER membership
-//   5. user's first ACTIVE membership
-//
-// Verification:
-//   - The user MUST have an ACTIVE membership in the resolved business,
-//     OR be a SUPER_ADMIN (Phase 3 will tighten this — during the
-//     migration, SUPER_ADMINs see all businesses for backward compat).
+// Resolves and strictly enforces req.businessId for every authenticated business user.
+// No business role (including BUSINESS_OWNER or legacy SUPER_ADMIN) is allowed to
+// bypass tenant membership verification.
 
-const Business = require("../models/Business");
-const BusinessMembership = require("../models/BusinessMembership");
+const Business = require('../models/Business');
+const BusinessMembership = require('../models/BusinessMembership');
+const { Roles, RolePermissions, isBusinessOwnerRole } = require('../config/roles');
+const { AUTH_DENIAL_CODES, denyWithDiagnostic } = require('../utils/authDiagnostics');
+const { enforceReadOnlyWhenExpired } = require('./subscription');
 
 module.exports = async function tenantScope(req, res, next) {
   if (!req.user) return next();
@@ -26,96 +17,135 @@ module.exports = async function tenantScope(req, res, next) {
     const requested =
       req.query.businessId ||
       req.body?.businessId ||
-      req.headers["x-business-id"] ||
+      req.headers['x-business-id'] ||
       null;
 
-    // Resolve candidate business
     let businessId = requested;
 
     if (!businessId) {
-      // ✅ Prefer OWNER, then oldest ACTIVE
       let membership = await BusinessMembership.findOne({
         userId: req.user._id,
-        status: "ACTIVE",
-        role: "OWNER",
-      }).select("businessId role");
+        status: 'ACTIVE',
+        role: 'OWNER',
+      }).select('businessId role');
 
       if (!membership) {
         membership = await BusinessMembership.findOne({
           userId: req.user._id,
-          status: "ACTIVE",
+          status: 'ACTIVE',
         })
           .sort({ createdAt: 1 })
-          .select("businessId role");
+          .select('businessId role');
       }
 
-      if (!membership && req.user.currentBusinessId) {
-        businessId = req.user.currentBusinessId;
-      } else if (!membership) {
-        if (req.user.role === "SUPER_ADMIN") {
-          return res.status(400).json({
-            success: false,
-            message: "Business context is required. Please specify businessId.",
+      if (membership) {
+        businessId = membership.businessId;
+      } else if (req.user.currentBusinessId) {
+        businessId = req.user.currentBusinessId?._id || req.user.currentBusinessId;
+      } else {
+        // Fallback: check authoritative Business.ownerId if legacy owner lacks membership
+        const ownedBiz = await Business.findOne({
+          ownerId: req.user._id,
+          isActive: true,
+        })
+          .select('_id')
+          .lean();
+        if (ownedBiz) {
+          businessId = ownedBiz._id;
+        } else {
+          return denyWithDiagnostic(res, {
+            status: 403,
+            code: AUTH_DENIAL_CODES.BUSINESS_ACCESS_DENIED,
+            message: 'No active business membership found',
+            req,
           });
         }
-        return res.status(403).json({
-          success: false,
-          message: "No active business membership found",
-        });
-      } else {
-        businessId = membership.businessId;
       }
     }
 
-    // Verify access
-    let membership = null;
-    if (req.user.role !== "SUPER_ADMIN") {
-      membership = await BusinessMembership.findOne({
-        userId: req.user._id,
-        businessId,
-        status: "ACTIVE",
-      });
-      if (!membership) {
-        return res.status(403).json({
-          success: false,
-          message: "You do not have access to this business",
-        });
-      }
-    } else {
-      // SUPER_ADMIN — allowed, but attach membership if it exists
-      membership = await BusinessMembership.findOne({
-        userId: req.user._id,
-        businessId,
-        status: "ACTIVE",
-      });
-    }
+    // Confirm target business exists and verify ACTIVE membership in parallel (.lean() when supported)
+    const runLean = (q) => (q && typeof q.lean === 'function' ? q.lean() : q);
+    const [business, initialMembership] = await Promise.all([
+      runLean(
+        Business.findOne({
+          _id: businessId,
+          isActive: true,
+        }).select('_id name slug currency timezone ownerId'),
+      ),
+      runLean(
+        BusinessMembership.findOne({
+          userId: req.user._id,
+          businessId,
+          status: 'ACTIVE',
+        }),
+      ),
+    ]);
 
-    // Confirm the business itself is active
-    const business = await Business.findOne({
-      _id: businessId,
-      isActive: true,
-    }).select("_id name slug currency timezone");
     if (!business) {
-      return res.status(404).json({
-        success: false,
-        message: "Business not found or inactive",
+      return denyWithDiagnostic(res, {
+        status: 404,
+        code: AUTH_DENIAL_CODES.BUSINESS_CONTEXT_MISSING,
+        message: 'Business not found or inactive',
+        req,
+        details: { requestedBusinessId: String(businessId) },
       });
     }
 
-    
+    let membership = initialMembership;
+
+    // Safe self-heal ONLY when User is the authoritative ownerId on the Business document
+    if (!membership && business.ownerId && String(business.ownerId) === String(req.user._id)) {
+      membership = await runLean(
+        BusinessMembership.findOneAndUpdate(
+          { businessId: business._id, userId: req.user._id },
+          {
+            $set: { status: 'ACTIVE', role: 'OWNER', legacyRole: Roles.BUSINESS_OWNER },
+            $setOnInsert: { storeAccess: [], joinedAt: new Date() },
+          },
+          { upsert: true, new: true },
+        ),
+      );
+    }
+
+    if (!membership) {
+      return denyWithDiagnostic(res, {
+        status: 403,
+        code: AUTH_DENIAL_CODES.BUSINESS_ACCESS_DENIED,
+        message: 'You do not have access to this business',
+        req,
+        details: { requestedBusinessId: String(business._id) },
+      });
+    }
+
     req.businessId = business._id;
     req.business = business;
     req.businessMembership = membership;
-    if (req.user) {
-      req.user.businessId = business._id; // ✅ Phase 3: for services that take `user`
-    }
 
-    return next();
+    // Effective role & permissions scoped strictly to this verified business membership
+    const effectiveRole =
+      membership.role === 'OWNER'
+        ? Roles.BUSINESS_OWNER
+        : membership.legacyRole ||
+          (membership.role === 'ADMIN' ? Roles.ADMIN : req.user.role);
+
+    const rolePerms = RolePermissions[effectiveRole] || RolePermissions[req.user.role] || [];
+    const ownerPerms = isBusinessOwnerRole(req.user.role) || membership.role === 'OWNER'
+      ? RolePermissions[Roles.BUSINESS_OWNER] || []
+      : [];
+    const customPerms = Array.isArray(membership.permissions) ? membership.permissions : [];
+
+    req.user.businessId = business._id;
+    req.user.effectiveBusinessRole = effectiveRole;
+    req.user.permissions = Array.from(
+      new Set([...(req.user.permissions || []), ...rolePerms, ...ownerPerms, ...customPerms]),
+    );
+
+    return enforceReadOnlyWhenExpired(req, res, next);
   } catch (error) {
-    console.error("[tenantScope] resolution failed:", error);
+    console.error('[tenantScope] resolution failed:', error);
     return res.status(500).json({
       success: false,
-      message: "Failed to resolve business context",
+      message: 'Failed to resolve business context',
     });
   }
 };

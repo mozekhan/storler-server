@@ -73,6 +73,129 @@ const productSchema = new mongoose.Schema(
     },
     barcode: String,
     imageUrl: String,
+    // Storler AI Product Studio fields (imageUrl remains synced as active primary image for backward compatibility)
+    originalImageUrl: String,
+    originalPublicId: String,
+    enhancedImageUrl: String,
+    enhancedPublicId: String,
+    activeImageVersion: {
+      type: String,
+      enum: ["NONE", "ORIGINAL", "ENHANCED"],
+      default: "NONE",
+    },
+    processingStatus: {
+      type: String,
+      enum: [
+        "NONE",
+        "PENDING",
+        "UPLOADED",
+        "ANALYZING",
+        "PROCESSING",
+        "COMPLETED",
+        "FAILED",
+        "CANCELLED",
+      ],
+      default: "NONE",
+    },
+    enhancementStyle: {
+      type: String,
+      enum: [
+        "AUTO STUDIO",
+        "CLEAN WHITE",
+        "PREMIUM STUDIO",
+        "NATURAL LIGHTING",
+        "LIFESTYLE",
+        "FUTURISTIC",
+        "ADVERT POSTER",
+        "LUXURY EDITORIAL",
+        "NEON CYBER",
+        "MINIMALIST PEDESTAL",
+        "OUTDOOR SUNLIGHT",
+        "SOCIAL MEDIA READY",
+      ],
+      default: "AUTO STUDIO",
+    },
+    imageMetadata: {
+      width: Number,
+      height: Number,
+      format: String,
+      bytes: Number,
+      aspectRatio: String,
+      originalWidth: Number,
+      originalHeight: Number,
+      originalFormat: String,
+      originalBytes: Number,
+      detectedCategory: String,
+      qualityAssessment: {
+        blurScore: Number,
+        brightnessScore: Number,
+        clutterDetected: Boolean,
+        resolutionOk: Boolean,
+        issues: [String],
+      },
+      provider: String,
+      model: String,
+      promptSummary: String,
+      approvedAt: Date,
+      approvedBy: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "User",
+      },
+    },
+    processingError: String,
+    lastJobId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "ProductImageJob",
+    },
+    processingHistory: [
+      {
+        jobId: { type: mongoose.Schema.Types.ObjectId, ref: "ProductImageJob" },
+        status: String,
+        style: String,
+        action: String,
+        provider: String,
+        message: String,
+        createdAt: { type: Date, default: Date.now },
+      },
+    ],
+    images: [
+      {
+        url: String,
+        originalImageUrl: String,
+        originalPublicId: String,
+        enhancedImageUrl: String,
+        enhancedPublicId: String,
+        activeImageVersion: {
+          type: String,
+          enum: ["NONE", "ORIGINAL", "ENHANCED"],
+          default: "ORIGINAL",
+        },
+        processingStatus: {
+          type: String,
+          enum: [
+            "NONE",
+            "PENDING",
+            "UPLOADED",
+            "ANALYZING",
+            "PROCESSING",
+            "COMPLETED",
+            "FAILED",
+            "CANCELLED",
+          ],
+          default: "NONE",
+        },
+        enhancementStyle: {
+          type: String,
+          default: "AUTO STUDIO",
+        },
+        isPrimary: {
+          type: Boolean,
+          default: false,
+        },
+        imageMetadata: mongoose.Schema.Types.Mixed,
+        createdAt: { type: Date, default: Date.now },
+      },
+    ],
     minStockLevel: {
       type: Number,
       default: 5,
@@ -101,5 +224,9 @@ const productSchema = new mongoose.Schema(
 );
 
 productSchema.index({ businessId: 1, sku: 1 }, { unique: true });
+productSchema.index({ businessId: 1, storeId: 1, isActive: 1, createdAt: -1 });
+productSchema.index({ businessId: 1, createdAt: -1 });
+productSchema.index({ businessId: 1, category: 1, isActive: 1 });
+productSchema.index({ businessId: 1, barcode: 1 });
 
 module.exports = mongoose.model("Product", productSchema);

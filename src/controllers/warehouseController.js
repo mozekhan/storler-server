@@ -70,10 +70,10 @@ exports.completeTransaction = async (req, res) => {
  */
 exports.getReleaseQueue = async (req, res) => {
   try {
-    const storeId = req.user.role === 'SUPER_ADMIN' 
-      ? req.query.storeId 
+    const isOwner = ['SUPER_ADMIN', 'BUSINESS_OWNER', 'ADMIN'].includes(req.user.role);
+    const storeId = isOwner
+      ? (req.query.storeId || req.activeStoreId)
       : req.activeStoreId;
-      // : req.user.storeId;
 
     const limit = parseInt(req.query.limit) || 20;
     
@@ -96,10 +96,10 @@ exports.getReleaseQueue = async (req, res) => {
  */
 exports.getWarehouseStats = async (req, res) => {
   try {
-    const storeId = req.user.role === 'SUPER_ADMIN' 
-      ? req.query.storeId 
+    const isOwner = ['SUPER_ADMIN', 'BUSINESS_OWNER', 'ADMIN'].includes(req.user.role);
+    const storeId = isOwner
+      ? (req.query.storeId || req.activeStoreId)
       : req.activeStoreId;
-      // : req.user.storeId;
 
     const stats = await WarehouseService.getWarehouseStats(storeId, req.businessId);
 

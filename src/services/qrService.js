@@ -10,7 +10,7 @@ class QRService {
       process.env.QR_SECRET_KEY || "default-secret-key-change-in-production"
     );
     this.algorithm = "aes-256-gcm";
-    this.expirationHours = 24;
+    // Receipt QR codes never expire so receipts can be verified, paid, or released at any time.
   }
 
   getSecureKey(input) {
@@ -36,7 +36,6 @@ class QRService {
       s: storeId,             // store ID (just the ID, not the full object!)
       st: data.step || data.type,
       ts: Date.now(),
-      e: Date.now() + this.expirationHours * 60 * 60 * 1000,
     };
 
     // Add ONLY essential metadata - keep it minimal
@@ -91,7 +90,6 @@ class QRService {
           i: payload.i,
           s: payload.s,
           ts: payload.ts,
-          e: payload.e,
           ch: payload.ch,
         };
         jsonString = JSON.stringify(minimal);
@@ -247,19 +245,7 @@ validateQR(qrData) {
 }
 
 _validateCompactPayload(payload) {
-  // Check expiration
-  if (payload.e && Date.now() > payload.e) {
-    return { valid: false, error: "QR code expired" };
-  }
-
-  if (payload.ts) {
-    const age = Date.now() - payload.ts;
-    if (age > this.expirationHours * 60 * 60 * 1000) {
-      return { valid: false, error: "QR code expired" };
-    }
-  }
-
-  // ✅ FIX: Validate checksum if present
+  // Receipt QR codes do not expire — validate cryptographic checksum only.
   if (payload.ch) {
     const hmac = crypto.createHmac("sha256", this.secretKey);
     const hmacData = `${payload.i}:${payload.t}:${payload.ts}:${payload.s}`;
@@ -290,7 +276,6 @@ _validateCompactPayload(payload) {
       storeId: storeId,
       step: payload.st || payload.t || "UNKNOWN",
       timestamp: payload.ts || Date.now(),
-      expiresAt: payload.e,
       metadata: payload.m ? {
         totalAmount: payload.m.a ? payload.m.a / 100 : undefined,
         transactionNumber: payload.m.n,
@@ -301,17 +286,7 @@ _validateCompactPayload(payload) {
 }
 
   _validateLegacyPayload(payload) {
-    if (payload.expiresAt && Date.now() > payload.expiresAt) {
-      return { valid: false, error: "QR code expired" };
-    }
-
-    if (payload.timestamp) {
-      const age = Date.now() - payload.timestamp;
-      if (age > this.expirationHours * 60 * 60 * 1000) {
-        return { valid: false, error: "QR code expired" };
-      }
-    }
-
+    // Receipt QR codes never expire.
     if (payload.checksum) {
       const hmac = crypto.createHmac("sha256", this.secretKey);
       const { checksum, ...data } = payload;

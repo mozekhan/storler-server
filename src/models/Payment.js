@@ -99,5 +99,8 @@ paymentSchema.index({ transactionId: 1 });
 paymentSchema.index({ status: 1 });
 paymentSchema.index({ processedAt: -1 });
 paymentSchema.index({ businessId: 1, processedAt: -1 });
+paymentSchema.index({ businessId: 1, storeId: 1, status: 1, processedAt: -1 });
+paymentSchema.index({ businessId: 1, method: 1, status: 1, processedAt: -1 });
+paymentSchema.index({ businessId: 1, processedBy: 1, processedAt: -1 });
 
 module.exports = mongoose.model("Payment", paymentSchema);

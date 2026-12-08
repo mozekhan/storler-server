@@ -1,5 +1,6 @@
 // controllers/subscriptionPurchaseController.js
 const RevenueCatProvider = require('../services/paymentProvider/revenueCatProvider');
+const SubscriptionService = require('../services/subscriptionService');
 const Subscription = require('../models/Subscription');
 const SubscriptionTransaction = require('../models/SubscriptionTransaction');
 const BaseService = require('../services/baseService');
@@ -30,6 +31,7 @@ exports.verifyPurchase = async (req, res) => {
       userId: req.user._id,
       appUserId,
     });
+    SubscriptionService.invalidateBusinessEntitlements(req.businessId);
 
     res.json({ success: true, data: result });
   } catch (error) {
@@ -49,6 +51,11 @@ exports.verifyPurchase = async (req, res) => {
 exports.revenueCatWebhook = async (req, res) => {
   try {
     const result = await RevenueCatProvider.handleWebhook(req.body, req.headers);
+    if (result?.businessId) {
+      SubscriptionService.invalidateBusinessEntitlements(result.businessId);
+    } else {
+      SubscriptionService.invalidateBusinessEntitlements(null);
+    }
     res.json({ received: true, ...result });
   } catch (error) {
     console.error('[RevenueCat webhook] error:', error);

@@ -4,6 +4,7 @@ const TransactionItem = require("../models/TransactionItem");
 const Product = require("../models/Product");
 const Inventory = require("../models/Inventory");
 const Payment = require("../models/Payment");
+const Expense = require("../models/Expense");
 const User = require("../models/User");
 const Store = require("../models/Store");
 const BaseService = require("./baseService");
@@ -34,6 +35,20 @@ class ReportService extends BaseService {
     } = filters;
 
     const query = this._buildSalesQuery(filters);
+    const productFilter = query._productFilter;
+    delete query._productFilter;
+
+    if (productFilter) {
+      const itemQuery = { businessId: query.businessId };
+      if (productFilter.productIds?.length > 0) {
+        itemQuery.productId = { $in: productFilter.productIds };
+      }
+      if (productFilter.category) {
+        itemQuery.category = productFilter.category;
+      }
+      const matchedTxIds = await TransactionItem.distinct("transactionId", itemQuery);
+      query._id = { $in: matchedTxIds };
+    }
 
     // Get date range aggregation based on groupBy
     const dateGroup = this._getDateGrouping(groupBy);
@@ -66,7 +81,15 @@ class ReportService extends BaseService {
             },
             {
               $addFields: {
-                uniqueCustomerCount: { $size: "$uniqueCustomers" },
+                uniqueCustomerCount: {
+                  $size: {
+                    $filter: {
+                      input: "$uniqueCustomers",
+                      as: "c",
+                      cond: { $ne: ["$$c", null] },
+                    },
+                  },
+                },
                 attendantCount: { $size: "$attendants" },
               },
             },
@@ -92,7 +115,15 @@ class ReportService extends BaseService {
             },
             {
               $addFields: {
-                uniqueCustomerCount: { $size: "$uniqueCustomers" },
+                uniqueCustomerCount: {
+                  $size: {
+                    $filter: {
+                      input: "$uniqueCustomers",
+                      as: "c",
+                      cond: { $ne: ["$$c", null] },
+                    },
+                  },
+                },
                 uniqueAttendantCount: { $size: "$uniqueAttendants" },
                 averageItemsPerTransaction: {
                   $cond: [
@@ -122,33 +153,30 @@ class ReportService extends BaseService {
                 averageAmount: { $avg: "$totalAmount" },
                 minAmount: { $min: "$totalAmount" },
                 maxAmount: { $max: "$totalAmount" },
-                percentage: { $sum: 1 },
-              },
-            },
-            {
-              $addFields: {
-                percentage: {
-                  $multiply: [
-                    { $divide: ["$percentage", { $sum: "$percentage" }] },
-                    100,
-                  ],
-                },
               },
             },
           ],
 
-          // Top products with detailed metrics
+          // Top products with detailed metrics (joining TransactionItem)
           topProducts: [
-            { $unwind: "$items" },
+            {
+              $lookup: {
+                from: "transactionitems",
+                localField: "items",
+                foreignField: "_id",
+                as: "itemDocs",
+              },
+            },
+            { $unwind: "$itemDocs" },
             {
               $group: {
-                _id: "$items.productId",
-                totalQuantity: { $sum: "$items.quantity" },
-                totalRevenue: { $sum: "$items.totalPrice" },
-                averagePrice: { $avg: "$items.unitPrice" },
+                _id: "$itemDocs.productId",
+                totalQuantity: { $sum: "$itemDocs.quantity" },
+                totalRevenue: { $sum: "$itemDocs.totalPrice" },
+                averagePrice: { $avg: "$itemDocs.unitPrice" },
                 transactionCount: { $sum: 1 },
-                maxPrice: { $max: "$items.unitPrice" },
-                minPrice: { $min: "$items.unitPrice" },
+                maxPrice: { $max: "$itemDocs.unitPrice" },
+                minPrice: { $min: "$itemDocs.unitPrice" },
               },
             },
             {
@@ -297,10 +325,21 @@ class ReportService extends BaseService {
     // Get inventory for top products
     const topProductIds =
       result.topProducts?.map((p) => p.productId).filter((id) => id) || [];
-    const inventoryData = await Inventory.find({
+    const invFilter = {
+      businessId: query.businessId,
       productId: { $in: topProductIds },
-      storeId: storeId,
-    });
+    };
+    if (storeId) invFilter.storeId = storeId;
+    const inventoryData = await Inventory.find(invFilter);
+
+    const totalPaymentAmt = (result.paymentBreakdown || []).reduce(
+      (s, p) => s + (p.totalAmount || 0),
+      0,
+    );
+    const paymentBreakdown = (result.paymentBreakdown || []).map((p) => ({
+      ...p,
+      percentage: totalPaymentAmt > 0 ? Number(((p.totalAmount / totalPaymentAmt) * 100).toFixed(2)) : 0,
+    }));
 
     // Enrich products with inventory data
     const enrichedProducts = (result.topProducts || []).map((product) => {
@@ -345,7 +384,7 @@ class ReportService extends BaseService {
         revenuePerCustomer: result.summary?.[0]?.revenuePerCustomer || 0,
       },
       timeSeries: result.timeSeries || [],
-      paymentBreakdown: result.paymentBreakdown || [],
+      paymentBreakdown,
       topProducts: enrichedProducts,
       staffPerformance: result.staffPerformance || [],
       hourlyDistribution: result.hourlyDistribution || [],
@@ -531,6 +570,7 @@ class ReportService extends BaseService {
 
     const query = {
       businessId,
+      status: { $in: ["COMPLETED", "INVOICE_QR"] },
       createdAt: {
         $gte: new Date(startDate),
         $lte: new Date(endDate),
@@ -538,392 +578,326 @@ class ReportService extends BaseService {
     };
     if (storeId) query.storeId = storeId;
 
+    const refundQuery = {
+      businessId,
+      paymentStatus: "REFUNDED",
+      createdAt: {
+        $gte: new Date(startDate),
+        $lte: new Date(endDate),
+      },
+    };
+    if (storeId) refundQuery.storeId = storeId;
+
+    const expenseMatch = {
+      businessId,
+      status: "APPROVED",
+      date: {
+        $gte: new Date(startDate),
+        $lte: new Date(endDate),
+      },
+    };
+    if (storeId) expenseMatch.storeId = storeId;
+
     const dateGroup = this._getDateGrouping(groupBy);
 
-    const financialData = await Transaction.aggregate([
-      { $match: query },
-      {
-        $facet: {
-          // Main financial summary
-          summary: [
-            {
-              $group: {
-                _id: null,
-                totalRevenue: { $sum: "$totalAmount" },
-                totalTax: { $sum: "$taxTotal" },
-                totalSubtotal: { $sum: "$subtotal" },
-                totalDiscount: { $sum: "$discountTotal" },
-                transactionCount: { $sum: 1 },
-                averageOrderValue: { $avg: "$totalAmount" },
-                maxRevenue: { $max: "$totalAmount" },
-                minRevenue: { $min: "$totalAmount" },
-                medianRevenue: { $avg: "$totalAmount" },
-                totalCost: { $sum: "$costTotal" },
-                totalProfit: { $sum: "$profitTotal" },
-                profitMargin: { $avg: "$profitMargin" },
+    const [financialData, refundAgg, expenseAgg] = await Promise.all([
+      Transaction.aggregate([
+        { $match: query },
+        {
+          $facet: {
+            summary: [
+              {
+                $group: {
+                  _id: null,
+                  totalRevenue: { $sum: "$totalAmount" },
+                  totalTax: { $sum: "$taxTotal" },
+                  totalSubtotal: { $sum: "$subtotal" },
+                  totalDiscount: { $sum: "$discountTotal" },
+                  transactionCount: { $sum: 1 },
+                  averageOrderValue: { $avg: "$totalAmount" },
+                  maxRevenue: { $max: "$totalAmount" },
+                  minRevenue: { $min: "$totalAmount" },
+                },
               },
-            },
-            {
-              $addFields: {
-                netRevenue: { $subtract: ["$totalRevenue", "$totalTax"] },
-                grossProfit: { $subtract: ["$totalRevenue", "$totalCost"] },
-                grossMargin: {
-                  $cond: [
-                    { $eq: ["$totalRevenue", 0] },
-                    0,
-                    {
-                      $multiply: [
-                        { $divide: ["$grossProfit", "$totalRevenue"] },
-                        100,
-                      ],
+            ],
+            timeSeries: [
+              {
+                $lookup: {
+                  from: "transactionitems",
+                  localField: "items",
+                  foreignField: "_id",
+                  as: "itemDocs",
+                },
+              },
+              {
+                $addFields: {
+                  computedCost: {
+                    $reduce: {
+                      input: "$itemDocs",
+                      initialValue: 0,
+                      in: {
+                        $add: [
+                          "$$value",
+                          { $multiply: ["$$this.quantity", { $ifNull: ["$$this.costPrice", 0] }] },
+                        ],
+                      },
                     },
-                  ],
-                },
-                operatingExpenses: { $sum: "$operatingExpenses" },
-                netProfit: {
-                  $subtract: ["$grossProfit", "$operatingExpenses"],
-                },
-                netProfitMargin: {
-                  $cond: [
-                    { $eq: ["$totalRevenue", 0] },
-                    0,
-                    {
-                      $multiply: [
-                        { $divide: ["$netProfit", "$totalRevenue"] },
-                        100,
-                      ],
-                    },
-                  ],
-                },
-              },
-            },
-          ],
-
-          // Time series with financial metrics
-          timeSeries: [
-            {
-              $group: {
-                _id: dateGroup,
-                revenue: { $sum: "$totalAmount" },
-                tax: { $sum: "$taxTotal" },
-                subtotal: { $sum: "$subtotal" },
-                discount: { $sum: "$discountTotal" },
-                transactions: { $sum: 1 },
-                avgOrderValue: { $avg: "$totalAmount" },
-                cost: { $sum: "$costTotal" },
-                profit: { $sum: "$profitTotal" },
-              },
-            },
-            {
-              $addFields: {
-                netRevenue: { $subtract: ["$revenue", "$tax"] },
-                grossProfit: { $subtract: ["$revenue", "$cost"] },
-                margin: {
-                  $cond: [
-                    { $eq: ["$revenue", 0] },
-                    0,
-                    {
-                      $multiply: [
-                        { $divide: ["$grossProfit", "$revenue"] },
-                        100,
-                      ],
-                    },
-                  ],
-                },
-              },
-            },
-            { $sort: { _id: 1 } },
-          ],
-
-          // Payment method financial breakdown
-          paymentFinancials: [
-            {
-              $group: {
-                _id: "$paymentMethod",
-                totalAmount: { $sum: "$totalAmount" },
-                count: { $sum: 1 },
-                averageAmount: { $avg: "$totalAmount" },
-                maxAmount: { $max: "$totalAmount" },
-                minAmount: { $min: "$totalAmount" },
-                totalTax: { $sum: "$taxTotal" },
-              },
-            },
-            {
-              $addFields: {
-                percentage: {
-                  $multiply: [
-                    { $divide: ["$totalAmount", { $sum: "$totalAmount" }] },
-                    100,
-                  ],
-                },
-              },
-            },
-          ],
-
-          // Refund analysis
-          refundAnalysis: [
-            { $match: { paymentStatus: "REFUNDED" } },
-            {
-              $group: {
-                _id: null,
-                totalRefunded: { $sum: "$totalAmount" },
-                refundCount: { $sum: 1 },
-                averageRefund: { $avg: "$totalAmount" },
-                maxRefund: { $max: "$totalAmount" },
-                minRefund: { $min: "$totalAmount" },
-                refundRate: { $sum: 1 },
-              },
-            },
-            {
-              $addFields: {
-                refundRate: {
-                  $multiply: [
-                    { $divide: ["$refundCount", { $sum: "$refundCount" }] },
-                    100,
-                  ],
-                },
-              },
-            },
-          ],
-
-          // Cost analysis
-          costAnalysis: [
-            {
-              $unwind: "$items",
-            },
-            {
-              $group: {
-                _id: null,
-                totalCostOfGoodsSold: {
-                  $sum: { $multiply: ["$items.quantity", "$items.costPrice"] },
-                },
-                totalInventoryValue: {
-                  $sum: { $multiply: ["$items.quantity", "$items.unitPrice"] },
-                },
-                averageCostPerItem: { $avg: "$items.costPrice" },
-                averageSellingPrice: { $avg: "$items.unitPrice" },
-              },
-            },
-            {
-              $addFields: {
-                markupPercentage: {
-                  $cond: [
-                    { $eq: ["$averageCostPerItem", 0] },
-                    0,
-                    {
-                      $multiply: [
-                        {
-                          $divide: [
-                            {
-                              $subtract: [
-                                "$averageSellingPrice",
-                                "$averageCostPerItem",
-                              ],
-                            },
-                            "$averageCostPerItem",
-                          ],
-                        },
-                        100,
-                      ],
-                    },
-                  ],
-                },
-              },
-            },
-          ],
-
-          // Profitability by product category
-          categoryProfitability: [
-            { $unwind: "$items" },
-            {
-              $lookup: {
-                from: "products",
-                localField: "items.productId",
-                foreignField: "_id",
-                as: "product",
-              },
-            },
-            { $unwind: { path: "$product", preserveNullAndEmptyArrays: true } },
-            {
-              $group: {
-                _id: "$product.category",
-                totalRevenue: { $sum: "$items.totalPrice" },
-                totalCost: {
-                  $sum: { $multiply: ["$items.quantity", "$items.costPrice"] },
-                },
-                totalQuantity: { $sum: "$items.quantity" },
-                transactionCount: { $sum: 1 },
-              },
-            },
-            {
-              $addFields: {
-                grossProfit: { $subtract: ["$totalRevenue", "$totalCost"] },
-                margin: {
-                  $cond: [
-                    { $eq: ["$totalRevenue", 0] },
-                    0,
-                    {
-                      $multiply: [
-                        { $divide: ["$grossProfit", "$totalRevenue"] },
-                        100,
-                      ],
-                    },
-                  ],
-                },
-              },
-            },
-            { $sort: { totalRevenue: -1 } },
-          ],
-
-          // Customer lifetime value analysis
-          customerLTV: [
-            {
-              $group: {
-                _id: "$customerId",
-                totalSpent: { $sum: "$totalAmount" },
-                purchaseCount: { $sum: 1 },
-                firstPurchase: { $min: "$createdAt" },
-                lastPurchase: { $max: "$createdAt" },
-              },
-            },
-            {
-              $group: {
-                _id: null,
-                avgCustomerLifetimeValue: { $avg: "$totalSpent" },
-                avgPurchaseFrequency: { $avg: "$purchaseCount" },
-                customerRetentionRate: {
-                  $avg: {
-                    $cond: [{ $gt: ["$purchaseCount", 1] }, 1, 0],
                   },
                 },
-                totalCustomers: { $sum: 1 },
               },
-            },
-          ],
-
-          // Cash flow analysis
-          cashFlow: [
-            {
-              $group: {
-                _id: {
-                  month: { $month: "$createdAt" },
-                  year: { $year: "$createdAt" },
-                },
-                cashInflow: { $sum: "$totalAmount" },
-                cashOutflow: { $sum: "$costTotal" },
-                netCashFlow: {
-                  $sum: { $subtract: ["$totalAmount", "$costTotal"] },
+              {
+                $group: {
+                  _id: dateGroup,
+                  revenue: { $sum: "$totalAmount" },
+                  tax: { $sum: "$taxTotal" },
+                  subtotal: { $sum: "$subtotal" },
+                  discount: { $sum: "$discountTotal" },
+                  transactions: { $sum: 1 },
+                  avgOrderValue: { $avg: "$totalAmount" },
+                  cost: { $sum: "$computedCost" },
                 },
               },
-            },
-            { $sort: { "_id.year": 1, "_id.month": 1 } },
-          ],
-
-          // Financial ratios
-          financialRatios: [
-            {
-              $group: {
-                _id: null,
-                totalRevenue: { $sum: "$totalAmount" },
-                totalCost: { $sum: "$costTotal" },
-                totalTax: { $sum: "$taxTotal" },
-                totalDiscount: { $sum: "$discountTotal" },
-                transactionCount: { $sum: 1 },
+              {
+                $addFields: {
+                  netRevenue: { $subtract: ["$revenue", "$tax"] },
+                  grossProfit: { $subtract: ["$subtotal", "$cost"] },
+                  profit: { $subtract: ["$subtotal", "$cost"] },
+                  margin: {
+                    $cond: [
+                      { $eq: ["$subtotal", 0] },
+                      0,
+                      {
+                        $multiply: [
+                          { $divide: [{ $subtract: ["$subtotal", "$cost"] }, "$subtotal"] },
+                          100,
+                        ],
+                      },
+                    ],
+                  },
+                },
               },
-            },
-            {
-              $addFields: {
-                grossMargin: {
-                  $cond: [
-                    { $eq: ["$totalRevenue", 0] },
-                    0,
-                    {
-                      $multiply: [
-                        {
-                          $divide: [
-                            { $subtract: ["$totalRevenue", "$totalCost"] },
-                            "$totalRevenue",
-                          ],
-                        },
-                        100,
-                      ],
+              { $sort: { _id: 1 } },
+            ],
+            paymentFinancials: [
+              {
+                $group: {
+                  _id: "$paymentMethod",
+                  totalAmount: { $sum: "$totalAmount" },
+                  count: { $sum: 1 },
+                  averageAmount: { $avg: "$totalAmount" },
+                  maxAmount: { $max: "$totalAmount" },
+                  minAmount: { $min: "$totalAmount" },
+                  totalTax: { $sum: "$taxTotal" },
+                },
+              },
+            ],
+            costAnalysis: [
+              {
+                $lookup: {
+                  from: "transactionitems",
+                  localField: "items",
+                  foreignField: "_id",
+                  as: "itemDocs",
+                },
+              },
+              { $unwind: "$itemDocs" },
+              {
+                $group: {
+                  _id: null,
+                  totalCostOfGoodsSold: {
+                    $sum: { $multiply: ["$itemDocs.quantity", { $ifNull: ["$itemDocs.costPrice", 0] }] },
+                  },
+                  totalInventoryValue: {
+                    $sum: { $multiply: ["$itemDocs.quantity", "$itemDocs.unitPrice"] },
+                  },
+                  averageCostPerItem: { $avg: { $ifNull: ["$itemDocs.costPrice", 0] } },
+                  averageSellingPrice: { $avg: "$itemDocs.unitPrice" },
+                },
+              },
+            ],
+            categoryProfitability: [
+              {
+                $lookup: {
+                  from: "transactionitems",
+                  localField: "items",
+                  foreignField: "_id",
+                  as: "itemDocs",
+                },
+              },
+              { $unwind: "$itemDocs" },
+              {
+                $lookup: {
+                  from: "products",
+                  localField: "itemDocs.productId",
+                  foreignField: "_id",
+                  as: "product",
+                },
+              },
+              { $unwind: { path: "$product", preserveNullAndEmptyArrays: true } },
+              {
+                $group: {
+                  _id: { $ifNull: ["$product.category", "Uncategorized"] },
+                  totalRevenue: { $sum: "$itemDocs.totalPrice" },
+                  totalCost: {
+                    $sum: { $multiply: ["$itemDocs.quantity", { $ifNull: ["$itemDocs.costPrice", 0] }] },
+                  },
+                  totalQuantity: { $sum: "$itemDocs.quantity" },
+                  transactionCount: { $sum: 1 },
+                },
+              },
+              {
+                $addFields: {
+                  grossProfit: { $subtract: ["$totalRevenue", "$totalCost"] },
+                  margin: {
+                    $cond: [
+                      { $eq: ["$totalRevenue", 0] },
+                      0,
+                      {
+                        $multiply: [
+                          { $divide: [{ $subtract: ["$totalRevenue", "$totalCost"] }, "$totalRevenue"] },
+                          100,
+                        ],
+                      },
+                    ],
+                  },
+                },
+              },
+              { $sort: { totalRevenue: -1 } },
+            ],
+            cashFlow: [
+              {
+                $group: {
+                  _id: {
+                    month: { $month: "$createdAt" },
+                    year: { $year: "$createdAt" },
+                  },
+                  cashInflow: {
+                    $sum: {
+                      $cond: [{ $ne: ["$paymentMethod", "CREDIT"] }, "$totalAmount", 0],
                     },
-                  ],
-                },
-                taxRate: {
-                  $cond: [
-                    { $eq: ["$totalRevenue", 0] },
-                    0,
-                    {
-                      $multiply: [
-                        { $divide: ["$totalTax", "$totalRevenue"] },
-                        100,
-                      ],
+                  },
+                  creditIssued: {
+                    $sum: {
+                      $cond: [{ $eq: ["$paymentMethod", "CREDIT"] }, "$totalAmount", 0],
                     },
-                  ],
-                },
-                discountRate: {
-                  $cond: [
-                    { $eq: ["$totalRevenue", 0] },
-                    0,
-                    {
-                      $multiply: [
-                        { $divide: ["$totalDiscount", "$totalRevenue"] },
-                        100,
-                      ],
-                    },
-                  ],
-                },
-                averageTransactionValue: {
-                  $cond: [
-                    { $eq: ["$transactionCount", 0] },
-                    0,
-                    { $divide: ["$totalRevenue", "$transactionCount"] },
-                  ],
+                  },
                 },
               },
-            },
-          ],
+              { $sort: { "_id.year": 1, "_id.month": 1 } },
+            ],
+          },
         },
-      },
+      ]),
+      Transaction.aggregate([
+        { $match: refundQuery },
+        {
+          $group: {
+            _id: null,
+            totalRefunded: { $sum: "$totalAmount" },
+            refundedSubtotal: { $sum: "$subtotal" },
+            refundCount: { $sum: 1 },
+            averageRefund: { $avg: "$totalAmount" },
+            maxRefund: { $max: "$totalAmount" },
+            minRefund: { $min: "$totalAmount" },
+          },
+        },
+      ]),
+      Expense.aggregate([
+        { $match: expenseMatch },
+        {
+          $group: {
+            _id: "$category",
+            total: { $sum: "$amount" },
+            count: { $sum: 1 },
+          },
+        },
+      ]),
     ]);
 
     const result = financialData[0] || {};
+    const baseSummary = result.summary?.[0] || {};
+    const cogsRow = result.costAnalysis?.[0] || {};
+    const refundRow = refundAgg?.[0] || {
+      totalRefunded: 0,
+      refundedSubtotal: 0,
+      refundCount: 0,
+      averageRefund: 0,
+      maxRefund: 0,
+      minRefund: 0,
+    };
+    const operatingExpenses = expenseAgg.reduce((sum, e) => sum + (e.total || 0), 0);
 
-    // Calculate additional financial metrics
+    const totalRevenue = (baseSummary.totalRevenue || 0) - (refundRow.totalRefunded || 0);
+    const totalSubtotal = (baseSummary.totalSubtotal || 0) - (refundRow.refundedSubtotal || 0);
+    const totalCost = cogsRow.totalCostOfGoodsSold || 0;
+    const grossProfit = totalSubtotal - totalCost;
+    const netProfit = grossProfit - operatingExpenses;
+    const grossMargin = totalSubtotal > 0 ? (grossProfit / totalSubtotal) * 100 : 0;
+    const netProfitMargin = totalSubtotal > 0 ? (netProfit / totalSubtotal) * 100 : 0;
+
+    // Fix paymentFinancials percentages
+    const totalPaymentAmt = (result.paymentFinancials || []).reduce(
+      (s, p) => s + (p.totalAmount || 0),
+      0,
+    );
+    const paymentFinancials = (result.paymentFinancials || []).map((p) => ({
+      ...p,
+      percentage: totalPaymentAmt > 0 ? Number(((p.totalAmount / totalPaymentAmt) * 100).toFixed(2)) : 0,
+    }));
+
+    // Build accurate summary + ratios
+    result.summary = [
+      {
+        ...baseSummary,
+        totalRevenue,
+        totalSubtotal,
+        totalCost,
+        totalProfit: netProfit,
+        operatingExpenses,
+        netRevenue: totalSubtotal,
+        grossProfit,
+        grossMargin: Number(grossMargin.toFixed(2)),
+        profitMargin: Number(netProfitMargin.toFixed(2)),
+        netProfit,
+        netProfitMargin: Number(netProfitMargin.toFixed(2)),
+      },
+    ];
+    result.paymentFinancials = paymentFinancials;
+    result.refundAnalysis = [
+      {
+        ...refundRow,
+        refundRate:
+          baseSummary.transactionCount > 0
+            ? Number(((refundRow.refundCount / baseSummary.transactionCount) * 100).toFixed(2))
+            : 0,
+      },
+    ];
+    result.financialRatios = [
+      {
+        totalRevenue,
+        totalCost,
+        operatingExpenses,
+        grossMargin: Number(grossMargin.toFixed(2)),
+        netProfitMargin: Number(netProfitMargin.toFixed(2)),
+        taxRate:
+          totalRevenue > 0 ? Number((((baseSummary.totalTax || 0) / totalRevenue) * 100).toFixed(2)) : 0,
+        discountRate:
+          totalRevenue > 0
+            ? Number((((baseSummary.totalDiscount || 0) / totalRevenue) * 100).toFixed(2))
+            : 0,
+        averageTransactionValue: baseSummary.averageOrderValue || 0,
+      },
+    ];
+    result.expenseBreakdown = expenseAgg;
+
     const metrics = this._calculateFinancialMetrics(result);
 
     return {
-      summary: {
-        ...(result.summary?.[0] || {}),
-        totalRevenue: result.summary?.[0]?.totalRevenue || 0,
-        totalTax: result.summary?.[0]?.totalTax || 0,
-        totalSubtotal: result.summary?.[0]?.totalSubtotal || 0,
-        totalDiscount: result.summary?.[0]?.totalDiscount || 0,
-        transactionCount: result.summary?.[0]?.transactionCount || 0,
-        averageOrderValue: result.summary?.[0]?.averageOrderValue || 0,
-        maxRevenue: result.summary?.[0]?.maxRevenue || 0,
-        minRevenue: result.summary?.[0]?.minRevenue || 0,
-        medianRevenue: result.summary?.[0]?.medianRevenue || 0,
-        totalCost: result.summary?.[0]?.totalCost || 0,
-        totalProfit: result.summary?.[0]?.totalProfit || 0,
-        profitMargin: result.summary?.[0]?.profitMargin || 0,
-        netRevenue: result.summary?.[0]?.netRevenue || 0,
-        grossProfit: result.summary?.[0]?.grossProfit || 0,
-        grossMargin: result.summary?.[0]?.grossMargin || 0,
-        netProfit: result.summary?.[0]?.netProfit || 0,
-        netProfitMargin: result.summary?.[0]?.netProfitMargin || 0,
-      },
+      summary: result.summary[0],
       timeSeries: result.timeSeries || [],
-      paymentFinancials: result.paymentFinancials || [],
-      refundAnalysis: result.refundAnalysis?.[0] || {
-        totalRefunded: 0,
-        refundCount: 0,
-        averageRefund: 0,
-        maxRefund: 0,
-        minRefund: 0,
-        refundRate: 0,
-      },
+      paymentFinancials,
+      expenseBreakdown: expenseAgg,
+      refundAnalysis: result.refundAnalysis[0],
       costAnalysis: result.costAnalysis?.[0] || {},
       categoryProfitability: result.categoryProfitability || [],
       customerLTV: result.customerLTV?.[0] || {},
@@ -1084,18 +1058,20 @@ class ReportService extends BaseService {
         const [salesReport, financialReport, inventoryReport] =
           await Promise.all([
             this.generateSalesReport({
+              businessId,
               storeId,
               startDate,
               endDate,
               groupBy: "day",
             }),
             this.generateFinancialReport({
+              businessId,
               storeId,
               startDate,
               endDate,
               groupBy: "day",
             }),
-            this.generateInventoryReport({ storeId }),
+            this.generateInventoryReport({ businessId, storeId }),
           ]);
 
         const store = await Store.findById(storeId).select("name code");

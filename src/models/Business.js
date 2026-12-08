@@ -37,6 +37,39 @@ const businessSchema = new mongoose.Schema(
       default: 'Africa/Lagos',
     },
     logoUrl: String,
+    phone: String,
+    email: String,
+    website: String,
+    address: String,
+    registrationNumber: String,
+    brandColor: {
+      type: String,
+      default: '#5145CD',
+    },
+    documentBranding: {
+      registeredName: String,
+      tradingName: String,
+      secondaryLogoUrl: String,
+      brandIconUrl: String,
+      slogan: String,
+      description: String,
+      taxId: String,
+      industry: String,
+      businessType: String,
+      socialHandles: {
+        instagram: String,
+        facebook: String,
+        twitter: String,
+        linkedin: String,
+        whatsapp: String,
+      },
+      brandPalette: {
+        type: mongoose.Schema.Types.Mixed,
+        default: null,
+      },
+      defaultCatalogueTemplateId: String,
+      defaultQuotationTemplateId: String,
+    },
     isActive: {
       type: Boolean,
       default: true,
@@ -50,7 +83,13 @@ const businessSchema = new mongoose.Schema(
     // Business-level settings that used to live on Store (or didn't exist)
     settings: {
       invoicePrefix: { type: String, default: 'INV' },
+      quotationPrefix: { type: String, default: 'QT' },
       receiptFooter: { type: String, default: 'Thank you for your business!' },
+      quotationTermsDefault: {
+        type: String,
+        default: 'Prices are subject to availability. Payment due upon acceptance unless agreed otherwise.',
+      },
+      catalogueTagline: String,
       taxRate: { type: Number, default: 0, min: 0, max: 100 },
       defaultLowStockThreshold: { type: Number, default: 5 },
     },

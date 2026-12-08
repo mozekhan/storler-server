@@ -1,10 +1,12 @@
 const Store = require("../models/Store");
 const User = require("../models/User");
+const BusinessMembership = require("../models/BusinessMembership");
 const Transaction = require("../models/Transaction");
 const Product = require("../models/Product");
 const Inventory = require("../models/Inventory");
 const BaseService = require("./baseService");
 const { AppError } = require("../middleware/errorHandler");
+const { isBusinessOwnerRole } = require("../config/roles");
 
 class StoreService extends BaseService {
   /**
@@ -39,17 +41,22 @@ class StoreService extends BaseService {
       throw new AppError("Store with this name already exists", 400);
     }
 
+    const normalizedAddress =
+      typeof address === "string"
+        ? { street: address.trim(), city: "", state: "", country: "", zipCode: "" }
+        : {
+            street: address?.street || "",
+            city: address?.city || "",
+            state: address?.state || "",
+            country: address?.country || "",
+            zipCode: address?.zipCode || "",
+          };
+
     const store = new Store({
       businessId,
       name: this.sanitize(name),
       code: code.toUpperCase().trim(),
-      address: {
-        street: address?.street || "",
-        city: address?.city || "",
-        state: address?.state || "",
-        country: address?.country || "",
-        zipCode: address?.zipCode || "",
-      },
+      address: normalizedAddress,
       phone: phone || "",
       email: email?.toLowerCase() || "",
       taxRate: parseFloat(taxRate) || 0,
@@ -58,6 +65,26 @@ class StoreService extends BaseService {
     });
 
     await store.save();
+
+    // Grant the creator immediate access to the newly created store so switching
+    // to it works even when assignedStores / membership.storeAccess is populated.
+    if (userId) {
+      await Promise.all([
+        User.updateOne(
+          { _id: userId },
+          { $addToSet: { assignedStores: store._id } },
+        ).catch(() => {}),
+        BusinessMembership.updateOne(
+          {
+            userId,
+            businessId,
+            status: "ACTIVE",
+            "storeAccess.0": { $exists: true },
+          },
+          { $addToSet: { storeAccess: store._id } },
+        ).catch(() => {}),
+      ]);
+    }
 
     // Log audit
     await this.auditLog(
@@ -86,7 +113,7 @@ class StoreService extends BaseService {
   /**
    * Get stores with filtering and pagination - STORE SPECIFIC
    */
-  async getStores(query, user) {
+  async getStores(query, user, businessId = null) {
     const {
       page = 1,
       limit = 20,
@@ -97,22 +124,27 @@ class StoreService extends BaseService {
     } = query;
 
     const filter = {};
+    const resolvedBusinessId = businessId || user?.businessId;
+    if (resolvedBusinessId) {
+      filter.businessId = resolvedBusinessId;
+    }
 
-    // Get stores based on user's access
-    if (user.role === "SUPER_ADMIN") {
-      // Super admin can see all stores
-      // No filter needed
+    // Get stores based on user's access within the active business
+    if (isBusinessOwnerRole(user.role) || user.effectiveBusinessRole === "BUSINESS_OWNER") {
+      // Business owners can view all stores belonging strictly to their active business
     } else if (
       user.role === "ADMIN" ||
       user.role === "SALES_MANAGER" ||
       user.role === "FINANCE_MANAGER" ||
       user.role === "WAREHOUSE_MANAGER"
     ) {
-      // Managers can only see their assigned store
-      filter._id = user.storeId;
-    } else {
-      // Staff can only see their assigned store
-      filter._id = user.storeId;
+      if (user.assignedStores?.length > 0) {
+        filter._id = { $in: [user.storeId, ...user.assignedStores].filter(Boolean) };
+      } else if (user.storeId) {
+        filter._id = user.storeId?._id || user.storeId;
+      }
+    } else if (user.storeId) {
+      filter._id = user.storeId?._id || user.storeId;
     }
 
     if (isActive !== undefined) {
@@ -136,10 +168,18 @@ class StoreService extends BaseService {
       Store.countDocuments(filter),
     ]);
 
-    // Get stats for each store (if user has access)
+    // Get stats for each store (never fail the whole list if stats fail for a single store)
     const storesWithStats = await Promise.all(
       stores.map(async (store) => {
-        const stats = await this.getStoreStats(store._id, user);
+        let stats = null;
+        try {
+          stats = await this.getStoreStats(store._id, user);
+        } catch (statsErr) {
+          console.warn(
+            `[StoreService.getStores] Could not compute stats for store ${store._id}:`,
+            statsErr?.message,
+          );
+        }
         return {
           ...store.toObject(),
           stats,
@@ -361,7 +401,7 @@ class StoreService extends BaseService {
       throw new AppError("Access denied to this store", 403);
     }
 
-    const revenueStatuses = ["COMPLETED"];
+    const revenueStatuses = ["COMPLETED", "PAID", "PARTIALLY_RELEASED"];
 
     const today = new Date();
     today.setHours(0, 0, 0, 0);
@@ -603,11 +643,18 @@ class StoreService extends BaseService {
 
   // services/storeService.js - Already correct
 
-hasStoreAccess(user, storeId) {
+hasStoreAccess(user, storeId, membership = null) {
   if (!user) return false;
 
-  // ✅ Super Admin always has access
-  if (user.role === "SUPER_ADMIN") {
+  // Business owners & legacy Super Admins have access to all stores in their active business
+  if (
+    isBusinessOwnerRole(user.role) ||
+    user.effectiveBusinessRole === "BUSINESS_OWNER" ||
+    user.role === "SUPER_ADMIN" ||
+    membership?.role === "OWNER" ||
+    (membership?.role === "ADMIN" &&
+      (!membership.storeAccess || membership.storeAccess.length === 0))
+  ) {
     return true;
   }
 
@@ -625,6 +672,14 @@ hasStoreAccess(user, storeId) {
 
   if (userStoreId === requestedStoreId) {
     return true;
+  }
+
+  if (Array.isArray(membership?.storeAccess)) {
+    const inMembership = membership.storeAccess.some((store) => {
+      const id = store?._id?.toString() || store?.toString();
+      return id === requestedStoreId;
+    });
+    if (inMembership) return true;
   }
 
   if (Array.isArray(user.assignedStores)) {
@@ -681,15 +736,10 @@ hasStoreAccess(user, storeId) {
   /**
    * Switch user's current store
    */
-  async switchUserStore(userId, storeId) {
+  async switchUserStore(userId, storeId, membership = null) {
     const user = await User.findById(userId);
     if (!user) {
       throw new AppError("User not found", 404);
-    }
-
-    // Validate access to the store
-    if (!this.hasStoreAccess(user, storeId)) {
-      throw new AppError("Access denied to this store", 403);
     }
 
     const store = await Store.findById(storeId);
@@ -697,8 +747,26 @@ hasStoreAccess(user, storeId) {
       throw new AppError("Store not found or inactive", 404);
     }
 
+    if (
+      membership?.businessId &&
+      store.businessId &&
+      String(store.businessId) !== String(membership.businessId)
+    ) {
+      throw new AppError("Store does not belong to the active business", 403);
+    }
+
+    // Validate access to the store
+    if (!this.hasStoreAccess(user, storeId, membership)) {
+      throw new AppError("Access denied to this store", 403);
+    }
+
     user.currentStoreId = storeId;
     await user.save();
+
+    try {
+      const protect = require("../middleware/auth");
+      protect.invalidateUserAuthCache?.(userId);
+    } catch {}
 
     return {
       userId: user._id,

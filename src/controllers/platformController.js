@@ -9,6 +9,14 @@ const SubscriptionTransaction = require('../models/SubscriptionTransaction');
 const Transaction = require('../models/Transaction');
 const AuditLog = require('../models/AuditLog');
 const PlatformAdmin = require('../models/PlatformAdmin');
+const SubscriptionService = require('../services/subscriptionService');
+const ReportCache = require('../reporting/cache/reportCache');
+const responseCache = require('../middleware/responseCache');
+const {
+  PlatformRoles,
+  isPlatformSuperAdmin,
+  normalizePlatformRole,
+} = require('../config/roles');
 const mongoose = require('mongoose');
 const crypto = require('crypto');
 
@@ -382,6 +390,9 @@ exports.updatePlan = async (req, res) => {
 
     Object.assign(plan, updates);
     await plan.save();
+    SubscriptionService.invalidateBusinessEntitlements(null);
+    ReportCache.clear();
+    responseCache.clearAll();
 
     await AuditLog.create({
       actorId: req.platformAdmin._id,
@@ -521,13 +532,20 @@ exports.grantSubscription = async (req, res) => {
       businessId,
       planId: plan._id,
       planCode: plan.code,
-      planSnapshot: { features: plan.features, limits: plan.limits },
+      planSnapshot: {
+        features: plan.features instanceof Map ? Object.fromEntries(plan.features.entries()) : (plan.features || {}),
+        limits: plan.limits instanceof Map ? Object.fromEntries(plan.limits.entries()) : (plan.limits || {}),
+      },
       status: 'ACTIVE',
       provider: 'MANUAL',
       currentPeriodStart: now,
       currentPeriodEnd: periodEnd,
       autoRenew: false,
     });
+
+    SubscriptionService.invalidateBusinessEntitlements(businessId);
+    ReportCache.invalidateBusiness(businessId);
+    responseCache.invalidateBusiness(businessId);
 
     await SubscriptionTransaction.create({
       subscriptionId: sub._id,
@@ -549,6 +567,26 @@ exports.grantSubscription = async (req, res) => {
         metadata: { scope: 'platform', ipAddress: req.ip, action: 'manual_grant' },
       },
     }).catch(() => {});
+
+    // Notify business owner of activated subscription via Resend
+    try {
+      const biz = await Business.findById(businessId).select('name ownerId').lean();
+      if (biz?.ownerId) {
+        const owner = await User.findById(biz.ownerId).select('name firstName email').lean();
+        if (owner?.email) {
+          const emailService = require('../services/emailService');
+          emailService
+            .sendSubscriptionActivatedEmail({
+              to: owner.email,
+              ownerName: owner.firstName || owner.name,
+              businessName: biz.name,
+              planName: planCode,
+              currentPeriodEnd: periodEnd,
+            })
+            .catch(() => {});
+        }
+      }
+    } catch (_) {}
 
     res.status(201).json({ success: true, data: sub });
   } catch (error) {
@@ -572,6 +610,9 @@ exports.extendSubscription = async (req, res) => {
     sub.currentPeriodEnd = new Date(base.getTime() + days * 24 * 60 * 60 * 1000);
     if (sub.status === 'EXPIRED') sub.status = 'ACTIVE';
     await sub.save();
+    SubscriptionService.invalidateBusinessEntitlements(sub.businessId);
+    ReportCache.invalidateBusiness(sub.businessId);
+    responseCache.invalidateBusiness(sub.businessId);
 
     await AuditLog.create({
       actorId: req.platformAdmin._id,
@@ -764,8 +805,12 @@ exports.getAdmins = async (req, res) => {
 
 exports.createAdmin = async (req, res) => {
   try {
-    if (req.admin.role !== 'SUPER_ADMIN') {
-      return res.status(403).json({ success: false, message: 'Only SUPER_ADMIN can create admins' });
+    if (!isPlatformSuperAdmin(req.platformAdmin?.role)) {
+      return res.status(403).json({
+        success: false,
+        code: 'INVALID_PLATFORM_ROLE',
+        message: 'Only PLATFORM_SUPER_ADMIN can create platform administrators',
+      });
     }
     const { email, password, firstName, lastName, role, permissions } = req.body;
     if (!email || !password || !firstName || !lastName) {
@@ -778,14 +823,18 @@ exports.createAdmin = async (req, res) => {
     if (existing) {
       return res.status(409).json({ success: false, message: 'Admin with this email already exists' });
     }
+    const normalizedRole = role ? normalizePlatformRole(role) : PlatformRoles.PLATFORM_ADMIN;
+    if (![PlatformRoles.PLATFORM_SUPER_ADMIN, PlatformRoles.PLATFORM_ADMIN].includes(normalizedRole)) {
+      return res.status(400).json({ success: false, message: 'Invalid platform role' });
+    }
     const admin = await PlatformAdmin.create({
       email: email.toLowerCase(),
       password,
       firstName,
       lastName,
-      role: role || 'ADMIN',
+      role: normalizedRole,
       permissions: permissions || ['platform:stats'],
-      createdBy: req.admin._id,
+      createdBy: req.platformAdmin._id,
     });
     const safe = admin.toObject();
     delete safe.password;
@@ -800,14 +849,21 @@ exports.createAdmin = async (req, res) => {
 
 exports.updateAdmin = async (req, res) => {
   try {
-    if (req.admin.role !== 'SUPER_ADMIN') {
-      return res.status(403).json({ success: false, message: 'Only SUPER_ADMIN can update admins' });
+    if (!isPlatformSuperAdmin(req.platformAdmin?.role)) {
+      return res.status(403).json({
+        success: false,
+        code: 'INVALID_PLATFORM_ROLE',
+        message: 'Only PLATFORM_SUPER_ADMIN can update platform administrators',
+      });
     }
     const { id } = req.params;
     const { permissions, role, isActive } = req.body;
+    const targetAdmin = await PlatformAdmin.findById(id);
+    if (!targetAdmin) return res.status(404).json({ success: false, message: 'Admin not found' });
+
     const update = {};
     if (permissions !== undefined) update.permissions = permissions;
-    if (role !== undefined) update.role = role;
+    if (role !== undefined) update.role = normalizePlatformRole(role);
     if (isActive !== undefined) update.isActive = isActive;
 
     const admin = await PlatformAdmin.findByIdAndUpdate(
@@ -815,7 +871,6 @@ exports.updateAdmin = async (req, res) => {
       update,
       { new: true, runValidators: true, select: '-password -refreshToken -twoFactorSecret -recoveryCodes' },
     ).lean();
-    if (!admin) return res.status(404).json({ success: false, message: 'Admin not found' });
     res.json({ success: true, data: admin });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -839,10 +894,13 @@ exports.cancelSubscription = async (req, res) => {
     sub.cancelledAt = new Date();
     sub.cancelReason = reason || 'Cancelled by platform admin';
     await sub.save();
+    SubscriptionService.invalidateBusinessEntitlements(sub.businessId);
+    ReportCache.invalidateBusiness(sub.businessId);
+    responseCache.invalidateBusiness(sub.businessId);
 
     await AuditLog.create({
-      actorId: req.admin._id,
-      actorRole: req.admin.role,
+      actorId: req.platformAdmin?._id,
+      actorRole: req.platformAdmin?.role,
       action: 'SUBSCRIPTION_CANCELLED',
       resourceType: 'Subscription',
       resourceId: sub._id,
@@ -874,191 +932,6 @@ exports.getHealth = async (req, res) => {
         redisStatus = 'connected';
       } else if (client) {
         redisStatus = client.status || 'disconnected';
-      } else {
-        redisStatus = 'not_configured';
-      }
-    } catch {
-      redisStatus = 'disconnected';
-    }
-
-    const mem = process.memoryUsage();
-    res.json({
-      success: true,
-      data: {
-        status: mongoStatus === 'connected' ? 'healthy' : 'degraded',
-        uptime: process.uptime(),
-        timestamp: new Date().toISOString(),
-        memory: {
-          heapUsed: Math.round(mem.heapUsed / 1024 / 1024),
-          heapTotal: Math.round(mem.heapTotal / 1024 / 1024),
-          rss: Math.round(mem.rss / 1024 / 1024),
-          unit: 'MB',
-        },
-        services: {
-          mongodb: mongoStatus,
-          redis: redisStatus,
-        },
-      },
-    });
-  } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
-  }
-};
-
-// ============================================================
-// PAYMENTS (SubscriptionTransaction ledger)
-// ============================================================
-exports.getPayments = async (req, res) => {
-  try {
-    const { provider, eventType, startDate, endDate, page = 1, limit = 20 } = req.query;
-    const filter = {};
-    if (provider) filter.provider = provider;
-    if (eventType) filter.eventType = eventType;
-    if (startDate || endDate) {
-      filter.createdAt = {};
-      if (startDate) filter.createdAt.$gte = new Date(startDate);
-      if (endDate) filter.createdAt.$lte = new Date(endDate);
-    }
-    const skip = (Number(page) - 1) * Number(limit);
-    const [payments, total] = await Promise.all([
-      SubscriptionTransaction.find(filter)
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(Number(limit))
-        .populate('businessId', 'name')
-        .lean(),
-      SubscriptionTransaction.countDocuments(filter),
-    ]);
-    res.json({ success: true, data: { payments, total, page: Number(page), pages: Math.ceil(total / Number(limit)) } });
-  } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
-  }
-};
-
-// ============================================================
-// STORES (cross-platform list)
-// ============================================================
-exports.getStores = async (req, res) => {
-  try {
-    const { businessId, page = 1, limit = 20, search } = req.query;
-    const filter = {};
-    if (businessId) filter.businessId = businessId;
-    if (search) filter.name = { $regex: search, $options: 'i' };
-    const skip = (Number(page) - 1) * Number(limit);
-    const [stores, total] = await Promise.all([
-      Store.find(filter)
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(Number(limit))
-        .populate('businessId', 'name')
-        .lean(),
-      Store.countDocuments(filter),
-    ]);
-    res.json({ success: true, data: { stores, total, page: Number(page), pages: Math.ceil(total / Number(limit)) } });
-  } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
-  }
-};
-
-// ============================================================
-// PLATFORM ADMINS CRUD
-// ============================================================
-exports.getAdmins = async (req, res) => {
-  try {
-    const { page = 1, limit = 20 } = req.query;
-    const skip = (Number(page) - 1) * Number(limit);
-    const [admins, total] = await Promise.all([
-      PlatformAdmin.find({}, '-password -refreshToken -twoFASecret')
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(Number(limit))
-        .lean(),
-      PlatformAdmin.countDocuments(),
-    ]);
-    res.json({ success: true, data: { admins, total, page: Number(page), pages: Math.ceil(total / Number(limit)) } });
-  } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
-  }
-};
-
-exports.createAdmin = async (req, res) => {
-  try {
-    if (req.admin.role !== 'SUPER_ADMIN') {
-      return res.status(403).json({ success: false, message: 'Only SUPER_ADMIN can create admins' });
-    }
-    const { email, password, firstName, lastName, role, permissions } = req.body;
-    if (!email || !password || !firstName || !lastName) {
-      return res.status(400).json({ success: false, message: 'email, password, firstName, lastName are required' });
-    }
-    const existing = await PlatformAdmin.findOne({ email: email.toLowerCase() });
-    if (existing) return res.status(409).json({ success: false, message: 'Admin with this email already exists' });
-    const admin = await PlatformAdmin.create({
-      email: email.toLowerCase(), password, firstName, lastName,
-      role: role || 'ADMIN',
-      permissions: permissions || [],
-    });
-    const { password: _, refreshToken: __, twoFASecret: ___, ...safe } = admin.toObject();
-    res.status(201).json({ success: true, data: safe });
-  } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
-  }
-};
-
-exports.updateAdmin = async (req, res) => {
-  try {
-    if (req.admin.role !== 'SUPER_ADMIN') {
-      return res.status(403).json({ success: false, message: 'Only SUPER_ADMIN can update admins' });
-    }
-    const { id } = req.params;
-    const { permissions, role, isActive } = req.body;
-    const update = {};
-    if (permissions !== undefined) update.permissions = permissions;
-    if (role !== undefined) update.role = role;
-    if (isActive !== undefined) update.isActive = isActive;
-    const admin = await PlatformAdmin.findByIdAndUpdate(id, update, { new: true, select: '-password -refreshToken -twoFASecret' }).lean();
-    if (!admin) return res.status(404).json({ success: false, message: 'Admin not found' });
-    res.json({ success: true, data: admin });
-  } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
-  }
-};
-
-// ============================================================
-// CANCEL SUBSCRIPTION
-// ============================================================
-exports.cancelSubscription = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { reason } = req.body;
-    const sub = await Subscription.findById(id);
-    if (!sub) return res.status(404).json({ success: false, message: 'Subscription not found' });
-    if (['CANCELLED', 'EXPIRED'].includes(sub.status)) {
-      return res.status(400).json({ success: false, message: `Subscription is already ${sub.status}` });
-    }
-    sub.status = 'CANCELLED';
-    sub.cancelledAt = new Date();
-    sub.cancelReason = reason || 'Cancelled by platform admin';
-    await sub.save();
-    res.json({ success: true, data: sub });
-  } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
-  }
-};
-
-// ============================================================
-// SYSTEM HEALTH
-// ============================================================
-exports.getHealth = async (req, res) => {
-  try {
-    const mongoState = mongoose.connection.readyState;
-    const mongoStatus = mongoState === 1 ? 'connected' : mongoState === 2 ? 'connecting' : 'disconnected';
-
-    let redisStatus = 'unknown';
-    try {
-      const redisClient = require('../config/redis');
-      if (redisClient && typeof redisClient.ping === 'function') {
-        await redisClient.ping();
-        redisStatus = 'connected';
       } else {
         redisStatus = 'not_configured';
       }

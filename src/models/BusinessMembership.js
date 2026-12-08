@@ -25,6 +25,7 @@ const membershipSchema = new mongoose.Schema(
     legacyRole: {
       type: String,
       enum: [
+        'BUSINESS_OWNER',
         'SUPER_ADMIN',
         'ADMIN',
         'SALES_MANAGER',

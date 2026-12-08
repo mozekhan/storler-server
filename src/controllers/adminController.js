@@ -5,7 +5,7 @@ const AdminService = require('../services/adminService');
  */
 exports.getSystemStats = async (req, res) => {
   try {
-    const stats = await AdminService.getSystemStats();
+    const stats = await AdminService.getSystemStats(req.businessId, req.query.storeId || null);
 
     res.json({
       success: true,
@@ -63,7 +63,7 @@ exports.getActivityLogs = async (req, res) => {
  */
 exports.verifySystemIntegrity = async (req, res) => {
   try {
-    const result = await AdminService.verifySystemIntegrity();
+    const result = await AdminService.verifySystemIntegrity(req.businessId);
 
     res.json({
       success: true,
@@ -85,7 +85,7 @@ exports.getUserActivity = async (req, res) => {
     const { userId } = req.params;
     const { days = 30 } = req.query;
 
-    const result = await AdminService.getUserActivitySummary(userId, parseInt(days));
+    const result = await AdminService.getUserActivitySummary(userId, parseInt(days), req.businessId);
 
     res.json({
       success: true,

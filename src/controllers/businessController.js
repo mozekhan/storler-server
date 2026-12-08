@@ -13,6 +13,38 @@ const BusinessMembership = require('../models/BusinessMembership');
  */
 exports.createBusiness = async (req, res) => {
   try {
+    // Enforce multi-business plan limit when user already owns >= 1 business
+    const ownedBusinesses = await Business.find({
+      ownerId: req.user._id,
+      isActive: true,
+    })
+      .select('_id')
+      .lean();
+
+    if (ownedBusinesses.length > 0) {
+      const SubscriptionService = require('../services/subscriptionService');
+      let maxAllowed = 1;
+      for (const biz of ownedBusinesses) {
+        const ent = await SubscriptionService.resolveBusinessEntitlements(biz._id);
+        if (ent.isActive) {
+          const lim = ent.getLimit('businesses');
+          if (lim === -1) {
+            maxAllowed = -1;
+            break;
+          }
+          if (lim > maxAllowed) maxAllowed = lim;
+        }
+      }
+      if (maxAllowed !== -1 && ownedBusinesses.length >= maxAllowed) {
+        return res.status(403).json({
+          success: false,
+          code: 'LIMIT_EXCEEDED',
+          error: 'LIMIT_EXCEEDED',
+          message: `Your current plan allows up to ${maxAllowed} business${maxAllowed === 1 ? '' : 'es'}. Upgrade to Enterprise to create multiple businesses.`,
+        });
+      }
+    }
+
     const result = await BusinessService.createBusiness(
       req.body,
       req.user._id,
@@ -145,27 +177,30 @@ exports.createStore = async (req, res) => {
   try {
     const businessId = req.params.id;
 
-    // Access check
+    // Strict membership check (owners must hold active OWNER/ADMIN membership in this business)
     const membership = await BusinessMembership.findOne({
       businessId,
       userId: req.user._id,
       status: 'ACTIVE',
     });
-    if (!membership && req.user.role !== 'SUPER_ADMIN') {
+    if (!membership) {
       return res.status(403).json({
         success: false,
+        code: 'BUSINESS_ACCESS_DENIED',
         message: 'You do not have access to this business',
       });
     }
-    if (
-      req.user.role !== 'SUPER_ADMIN' &&
-      !['OWNER', 'ADMIN'].includes(membership.role)
-    ) {
+    if (!['OWNER', 'ADMIN'].includes(membership.role)) {
       return res.status(403).json({
         success: false,
+        code: 'MISSING_PERMISSION',
         message: 'Only owners and administrators can create stores',
       });
     }
+
+    // Enforce plan store limit before creating store
+    const SubscriptionService = require('../services/subscriptionService');
+    await SubscriptionService.checkLimit(businessId, 'stores');
 
     // StoreService.createStore validates uniqueness, writes the store,
     // and logs audit

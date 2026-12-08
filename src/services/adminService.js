@@ -1,4 +1,6 @@
+const mongoose = require('mongoose');
 const User = require('../models/User');
+const BusinessMembership = require('../models/BusinessMembership');
 const Store = require('../models/Store');
 const Transaction = require('../models/Transaction');
 const Product = require('../models/Product');
@@ -10,12 +12,18 @@ const crypto = require('crypto');
 
 class AdminService extends BaseService {
   /**
-   * Get system-wide statistics
+   * Get business-scoped system statistics
    */
-  async getSystemStats() {
+  async getSystemStats(businessId, storeId = null) {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+
+    const bizFilter = businessId ? { businessId: new mongoose.Types.ObjectId(businessId) } : {};
+    const storeFilter = storeId ? { ...bizFilter, storeId: new mongoose.Types.ObjectId(storeId) } : bizFilter;
+    const storeDocFilter = storeId
+      ? { ...bizFilter, _id: new mongoose.Types.ObjectId(storeId), isActive: true }
+      : { ...bizFilter, isActive: true };
 
     const [
       totalUsers,
@@ -29,17 +37,21 @@ class AdminService extends BaseService {
       totalRevenue,
       inventoryStats
     ] = await Promise.all([
-      User.countDocuments({ isActive: true }),
-      Store.countDocuments({ isActive: true }),
-      Product.countDocuments({ isActive: true }),
-      Transaction.countDocuments(),
-      Transaction.countDocuments({ status: 'COMPLETED' }),
+      businessId
+        ? BusinessMembership.countDocuments({ ...bizFilter, status: 'ACTIVE' })
+        : User.countDocuments({ isActive: true }),
+      Store.countDocuments(storeDocFilter),
+      Product.countDocuments({ ...storeFilter, isActive: true }),
+      Transaction.countDocuments(storeFilter),
+      Transaction.countDocuments({ ...storeFilter, status: 'COMPLETED' }),
       Transaction.countDocuments({
+        ...storeFilter,
         status: { $in: ['PENDING', 'SALES_QR', 'PAYMENT_QR'] }
       }),
       Transaction.aggregate([
         {
           $match: {
+            ...storeFilter,
             status: 'COMPLETED',
             createdAt: { $gte: today }
           }
@@ -49,6 +61,7 @@ class AdminService extends BaseService {
       Transaction.aggregate([
         {
           $match: {
+            ...storeFilter,
             status: 'COMPLETED',
             createdAt: { $gte: monthStart }
           }
@@ -56,10 +69,11 @@ class AdminService extends BaseService {
         { $group: { _id: null, total: { $sum: '$totalAmount' } } }
       ]),
       Transaction.aggregate([
-        { $match: { status: 'COMPLETED' } },
+        { $match: { ...storeFilter, status: 'COMPLETED' } },
         { $group: { _id: null, total: { $sum: '$totalAmount' } } }
       ]),
       Inventory.aggregate([
+        { $match: storeFilter },
         {
           $group: {
             _id: null,
@@ -261,13 +275,13 @@ class AdminService extends BaseService {
   }
 
   /**
-   * Verify system integrity
+   * Verify system integrity (business-scoped)
    */
-  async verifySystemIntegrity() {
+  async verifySystemIntegrity(businessId = null) {
     const [auditLogs, transactions, inventory] = await Promise.all([
-      this._verifyAuditIntegrity(),
-      this._verifyTransactionIntegrity(),
-      this._verifyInventoryIntegrity()
+      this._verifyAuditIntegrity(businessId),
+      this._verifyTransactionIntegrity(businessId),
+      this._verifyInventoryIntegrity(businessId)
     ]);
 
     return {
@@ -281,8 +295,9 @@ class AdminService extends BaseService {
   /**
    * Verify audit log integrity
    */
-  async _verifyAuditIntegrity() {
-    const logs = await AuditLog.find().sort({ timestamp: 1 }).limit(1000);
+  async _verifyAuditIntegrity(businessId = null) {
+    const filter = businessId ? { businessId: new mongoose.Types.ObjectId(businessId) } : {};
+    const logs = await AuditLog.find(filter).sort({ timestamp: 1 }).limit(1000);
     let previousHash = null;
     const corrupted = [];
     let valid = true;
@@ -328,9 +343,11 @@ class AdminService extends BaseService {
   /**
    * Verify transaction integrity
    */
-  async _verifyTransactionIntegrity() {
+  async _verifyTransactionIntegrity(businessId = null) {
+    const bizFilter = businessId ? { businessId: new mongoose.Types.ObjectId(businessId) } : {};
     // Check for orphaned transactions
     const orphaned = await Transaction.aggregate([
+      ...(businessId ? [{ $match: bizFilter }] : []),
       {
         $lookup: {
           from: 'stores',
@@ -345,6 +362,7 @@ class AdminService extends BaseService {
     // Check for incomplete workflow (stuck for more than 24 hours)
     const stuckThreshold = new Date(Date.now() - 24 * 60 * 60 * 1000);
     const incomplete = await Transaction.find({
+      ...bizFilter,
       $or: [
         { status: 'SALES_QR', paymentStatus: 'PENDING' },
         { status: 'PAYMENT_QR', warehouseStatus: 'PENDING' }
@@ -369,19 +387,21 @@ class AdminService extends BaseService {
   /**
    * Verify inventory integrity
    */
-  async _verifyInventoryIntegrity() {
+  async _verifyInventoryIntegrity(businessId = null) {
+    const bizFilter = businessId ? { businessId: new mongoose.Types.ObjectId(businessId) } : {};
     // Check for negative inventory
-    const negative = await Inventory.find({ quantity: { $lt: 0 } });
+    const negative = await Inventory.find({ ...bizFilter, quantity: { $lt: 0 } });
 
     // Check for products without inventory
-    const products = await Product.find({ isActive: true });
-    const inventories = await Inventory.find({});
+    const products = await Product.find({ ...bizFilter, isActive: true });
+    const inventories = await Inventory.find(bizFilter);
     const productIds = products.map(p => p._id.toString());
     const inventoryProductIds = inventories.map(i => i.productId.toString());
     const missingInventory = productIds.filter(id => !inventoryProductIds.includes(id));
 
     // Check for reserved quantity exceeding available
     const overReserved = await Inventory.find({
+      ...bizFilter,
       $expr: { $gt: ['$reservedQuantity', '$quantity'] }
     });
 
@@ -405,14 +425,16 @@ class AdminService extends BaseService {
   }
 
   /**
-   * Get user activity summary
+   * Get user activity summary (business-scoped)
    */
-  async getUserActivitySummary(userId, days = 30) {
+  async getUserActivitySummary(userId, days = 30, businessId = null) {
     const startDate = new Date();
     startDate.setDate(startDate.getDate() - days);
+    const bizFilter = businessId ? { businessId: new mongoose.Types.ObjectId(businessId) } : {};
 
     const [transactions, actions, loginCount] = await Promise.all([
       Transaction.countDocuments({
+        ...bizFilter,
         $or: [
           { salesAttendantId: userId },
           { financeAttendantId: userId },
@@ -421,10 +443,12 @@ class AdminService extends BaseService {
         createdAt: { $gte: startDate }
       }),
       AuditLog.countDocuments({
+        ...bizFilter,
         actorId: userId,
         timestamp: { $gte: startDate }
       }),
       AuditLog.countDocuments({
+        ...bizFilter,
         actorId: userId,
         action: 'LOGIN',
         timestamp: { $gte: startDate }
@@ -437,15 +461,17 @@ class AdminService extends BaseService {
       transactionsProcessed: transactions,
       totalActions: actions,
       loginCount,
-      lastLogin: await this._getLastLogin(userId)
+      lastLogin: await this._getLastLogin(userId, businessId)
     };
   }
 
   /**
    * Get last login time
    */
-  async _getLastLogin(userId) {
+  async _getLastLogin(userId, businessId = null) {
+    const bizFilter = businessId ? { businessId: new mongoose.Types.ObjectId(businessId) } : {};
     const log = await AuditLog.findOne({
+      ...bizFilter,
       actorId: userId,
       action: 'LOGIN'
     }).sort({ timestamp: -1 });

@@ -23,6 +23,26 @@ const transactionSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
     },
+    customerId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Customer",
+      default: null,
+    },
+    channel: {
+      type: String,
+      enum: ["POS", "MOBILE", "WEB", "API"],
+      default: "MOBILE",
+    },
+    currency: {
+      type: String,
+      uppercase: true,
+      trim: true,
+      default: "NGN",
+    },
+    exchangeRate: {
+      type: Number,
+      default: 1,
+    },
 
     items: [
       {
@@ -31,6 +51,10 @@ const transactionSchema = new mongoose.Schema(
       },
     ],
     subtotal: {
+      type: Number,
+      default: 0,
+    },
+    costTotal: {
       type: Number,
       default: 0,
     },
@@ -46,6 +70,24 @@ const transactionSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    paidAmount: {
+      type: Number,
+      default: 0,
+    },
+    balanceDue: {
+      type: Number,
+      default: 0,
+    },
+    isCreditSale: {
+      type: Boolean,
+      default: false,
+    },
+    cancelledBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+    },
+    cancelledAt: Date,
+    cancelReason: String,
     salesTimestamp: Date,
 
     // QR Codes - Each step has its own QR.
@@ -156,7 +198,11 @@ const transactionSchema = new mongoose.Schema(
         },
         productName: String,
         sku: String,
+        purchasedQuantity: Number,
         quantityReleased: Number,
+        totalReleasedQuantity: Number,
+        remainingQuantity: Number,
+        releaseBatch: Number,
         unitPrice: Number,
         totalPrice: Number,
         releasedBy: {
@@ -176,8 +222,12 @@ const transactionSchema = new mongoose.Schema(
     },
     warehouseStatus: {
       type: String,
-      enum: ["PENDING", "RELEASED", "PARTIAL"],
+      enum: ["PENDING", "RELEASED", "PARTIAL", "PARTIALLY_RELEASED"],
       default: "PENDING",
+    },
+    releaseCount: {
+      type: Number,
+      default: 0,
     },
 
     // Workflow State
@@ -188,6 +238,7 @@ const transactionSchema = new mongoose.Schema(
         "SALES_QR",
         "PAID",
         "PAYMENT_QR", // Payment QR generated - ready for warehouse scan
+        "PARTIALLY_RELEASED", // Partial release recorded - eligible for remaining release
         "RELEASE_QR", // Release QR generated - ready for invoice
         "INVOICE_QR",
         "COMPLETED", // Transaction complete
@@ -232,5 +283,12 @@ transactionSchema.index({ salesTimestamp: -1 });
 transactionSchema.index({ finalInvoiceNumber: 1 });
 transactionSchema.index({ storeId: 1, transactionNumber: 1 }, { unique: true });
 transactionSchema.index({ businessId: 1, createdAt: -1 });
+transactionSchema.index({ businessId: 1, storeId: 1, createdAt: -1 });
+transactionSchema.index({ businessId: 1, storeId: 1, status: 1, createdAt: -1 });
+transactionSchema.index({ businessId: 1, storeId: 1, warehouseStatus: 1, status: 1, createdAt: 1 });
+transactionSchema.index({ businessId: 1, paymentStatus: 1, paymentTimestamp: -1 });
+transactionSchema.index({ businessId: 1, salesAttendantId: 1, createdAt: -1 });
+transactionSchema.index({ businessId: 1, paymentMethod: 1, createdAt: -1 });
+transactionSchema.index({ businessId: 1, customerId: 1, createdAt: -1 });
 
 module.exports = mongoose.model("Transaction", transactionSchema);

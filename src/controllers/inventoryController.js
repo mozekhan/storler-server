@@ -25,7 +25,7 @@ exports.getInventory = async (req, res) => {
  */
 exports.adjustStock = async (req, res) => {
   try {
-    const { productId, quantity, reason } = req.body;
+    const { productId, quantity, reason, storeId: explicitStoreId } = req.body;
 
     if (!reason) {
       return res.status(400).json({
@@ -34,9 +34,7 @@ exports.adjustStock = async (req, res) => {
       });
     }
 
-    // ✅ FIX: Get storeId based on user role
-  // ✅ Round 15/19: storeContext middleware resolved this for us.
-    const storeId = req.activeStoreId;
+    const storeId = explicitStoreId || req.activeStoreId;
     if (!storeId) {
       return res.status(400).json({
         success: false,
@@ -62,6 +60,82 @@ exports.adjustStock = async (req, res) => {
     res.status(error.statusCode || 500).json({
       success: false,
       message: error.message
+    });
+  }
+};
+
+/**
+ * Update warehouse location (aisle/shelf/bin/zone) and optional reorderPoint
+ * PATCH /api/inventory/:id/location
+ */
+exports.updateLocation = async (req, res) => {
+  try {
+    const Inventory = require('../models/Inventory');
+    const AuditLog = require('../models/AuditLog');
+    const { aisle, shelf, bin, zone, reorderPoint } = req.body || {};
+
+    const inv = await Inventory.findOne({
+      _id: req.params.id,
+      ...(req.businessId ? { businessId: req.businessId } : {}),
+    });
+
+    if (!inv) {
+      return res.status(404).json({
+        success: false,
+        message: 'Inventory record not found',
+      });
+    }
+
+    const before = {
+      warehouseLocation: inv.warehouseLocation,
+      reorderPoint: inv.reorderPoint,
+    };
+
+    inv.warehouseLocation = {
+      ...(inv.warehouseLocation?.toObject ? inv.warehouseLocation.toObject() : inv.warehouseLocation || {}),
+      ...(aisle !== undefined ? { aisle: String(aisle).trim() } : {}),
+      ...(shelf !== undefined ? { shelf: String(shelf).trim() } : {}),
+      ...(bin !== undefined ? { bin: String(bin).trim() } : {}),
+      ...(zone !== undefined ? { zone: String(zone).trim() } : {}),
+    };
+
+    if (reorderPoint !== undefined && reorderPoint !== '' && !Number.isNaN(Number(reorderPoint))) {
+      inv.reorderPoint = Math.max(0, Number(reorderPoint));
+    }
+
+    await inv.save();
+
+    AuditLog.create({
+      businessId: inv.businessId || req.businessId,
+      storeId: inv.storeId,
+      actorId: req.user._id,
+      actorRole: req.user.role,
+      action: 'UPDATE',
+      resourceType: 'Inventory',
+      resourceId: inv._id,
+      details: {
+        before,
+        after: {
+          warehouseLocation: inv.warehouseLocation,
+          reorderPoint: inv.reorderPoint,
+        },
+        metadata: {
+          action: 'update_warehouse_location',
+          ipAddress: req.ip,
+          userAgent: req.headers['user-agent'],
+        },
+      },
+    }).catch(() => {});
+
+    res.json({
+      success: true,
+      data: inv,
+      message: 'Warehouse location updated successfully',
+    });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message,
     });
   }
 };

@@ -5,24 +5,15 @@ const PaymentService = require("../services/paymentService");
  */
 exports.getPayments = async (req, res) => {
   try {
-    const { page, limit, status, search, startDate, endDate } =
+    const { page, limit, status, search, startDate, endDate, storeId: queryStoreId } =
       req.query;
 
-    // // If user is not SUPER_ADMIN, use their storeId
-    // const targetStoreId =
-    //   req.user.role === "SUPER_ADMIN" ? storeId : req.user.storeId;
+    const isAllStores = String(queryStoreId || '').toLowerCase() === 'all';
+    const isOwnerOrAdmin = ['BUSINESS_OWNER', 'SUPER_ADMIN', 'ADMIN'].includes(req.user?.role) ||
+      req.user?.effectiveBusinessRole === 'BUSINESS_OWNER';
 
-    // // If no storeId is provided and user is not SUPER_ADMIN, use their store
-    // if (!targetStoreId && req.user.role !== "SUPER_ADMIN") {
-    //   return res.status(400).json({
-    //     success: false,
-    //     message: "Store ID is required",
-    //   });
-    // }
-
-        // ✅ Round 15/19: storeContext middleware resolved this for us.
-    const storeId = req.activeStoreId;
-    if (!storeId) {
+    const storeId = isAllStores && isOwnerOrAdmin ? null : (queryStoreId && !isAllStores ? queryStoreId : req.activeStoreId);
+    if (!storeId && !(isAllStores && isOwnerOrAdmin)) {
       return res.status(400).json({
         success: false,
         message: 'Store context required. Select a store first.',
@@ -37,12 +28,49 @@ exports.getPayments = async (req, res) => {
       startDate,
       endDate,
       storeId,
-      businessId: req.businessId,                   // ✅ Phase 3
+      businessId: req.businessId,
     });
 
     res.json({
       success: true,
       data: result,
+    });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+exports.getPaymentById = async (req, res) => {
+  try {
+    const Payment = require('../models/Payment');
+    const Receipt = require('../models/Receipt');
+    const payment = await Payment.findOne({
+      _id: req.params.id,
+      businessId: req.businessId,
+    })
+      .populate('storeId', 'name code address phone email')
+      .populate('processedBy', 'firstName lastName email')
+      .populate('transactionId', 'transactionNumber totalAmount subtotal taxTotal status items createdAt')
+      .lean();
+
+    if (!payment) {
+      return res.status(404).json({ success: false, message: 'Payment not found' });
+    }
+
+    const txId = payment.transactionId?._id || payment.transactionId;
+    const receipts = txId
+      ? await Receipt.find({ transactionId: txId, businessId: req.businessId })
+          .select('receiptNumber type createdAt printed printCount receiptData')
+          .sort({ createdAt: -1 })
+          .lean()
+      : [];
+
+    res.json({
+      success: true,
+      data: { payment, receipts },
     });
   } catch (error) {
     res.status(error.statusCode || 500).json({
@@ -171,48 +199,13 @@ exports.getPaymentsByTransaction = async (req, res) => {
  */
 exports.getPaymentStats = async (req, res) => {
   try {
-    const { startDate, endDate } = req.query;
+    const { startDate, endDate, storeId: queryStoreId } = req.query;
+    const isAllStores = String(queryStoreId || '').toLowerCase() === 'all';
+    const isOwnerOrAdmin = ['BUSINESS_OWNER', 'SUPER_ADMIN', 'ADMIN'].includes(req.user?.role) ||
+      req.user?.effectiveBusinessRole === 'BUSINESS_OWNER';
 
-    // ✅ FIX: Super Admin can see all stores or filter by store
-    // let targetStoreId = storeId;
-
-    //    if (req.user.role === "SUPER_ADMIN") {
-    //   // ✅ Round 5 #3: SUPER_ADMIN with no storeId must explicitly pass one.
-    //   // Silently returning the first store's stats is misleading.
-    //   if (!targetStoreId) {
-    //     return res.status(400).json({
-    //       success: false,
-    //       message: "storeId is required. Select a store to view its payment stats.",
-    //     });
-    //   }
-    // } else {
-    //   // Non-super admin users
-    //   if (!targetStoreId) {
-    //     targetStoreId = req.user.storeId;
-    //   }
-    // }
-
-    // if (!targetStoreId) {
-    //   return res.status(400).json({
-    //     success: false,
-    //     message: "Store ID is required. Please select a store.",
-    //   });
-    // }
-
-    // // Check if user has access to this store (skip for Super Admin)
-    // if (req.user.role !== "SUPER_ADMIN") {
-    //   const userStoreId = req.user.storeId?._id || req.user.storeId;
-    //   if (!userStoreId || userStoreId.toString() !== targetStoreId.toString()) {
-    //     return res.status(403).json({
-    //       success: false,
-    //       message: "Access denied to this store",
-    //     });
-    //   }
-    // }
-
-        // ✅ Round 15/19: storeContext middleware resolved this for us.
-    const storeId = req.activeStoreId;
-    if (!storeId) {
+    const storeId = isAllStores && isOwnerOrAdmin ? null : (queryStoreId && !isAllStores ? queryStoreId : req.activeStoreId);
+    if (!storeId && !(isAllStores && isOwnerOrAdmin)) {
       return res.status(400).json({
         success: false,
         message: 'Store context required. Select a store first.',
@@ -223,6 +216,7 @@ exports.getPaymentStats = async (req, res) => {
       storeId,
       startDate,
       endDate,
+      req.businessId,
     );
 
     res.json({

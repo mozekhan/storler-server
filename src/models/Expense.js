@@ -19,8 +19,9 @@ const expenseSchema = new mongoose.Schema(
       type: String,
       required: true,
       // Common categories: rent, utilities, salaries, supplies, marketing,
-      // transport, maintenance, taxes, other
+      // transport, maintenance, taxes, inventory_purchase, software, logistics, other
     },
+    customCategory: { type: String, trim: true },
     description: { type: String, required: true, trim: true },
     amount: { type: Number, required: true, min: 0 },
     currency: { type: String, default: 'NGN', uppercase: true },
@@ -30,8 +31,13 @@ const expenseSchema = new mongoose.Schema(
       enum: ['CASH', 'CARD', 'TRANSFER', 'MOBILE_MONEY', 'CREDIT', 'OTHER'],
       default: 'CASH',
     },
-    reference: String,  // receipt number, invoice, etc.
-    attachmentUrl: String,  // receipt image
+    evidenceType: {
+      type: String,
+      enum: ['NONE', 'RECEIPT_IMAGE', 'TRANSACTION_ID', 'INVOICE_NUMBER', 'DOCUMENT_URL'],
+      default: 'NONE',
+    },
+    reference: String,  // receipt number, transaction ID, invoice number, etc.
+    attachmentUrl: String,  // uploaded receipt image or document URL
     status: {
       type: String,
       enum: ['PENDING', 'APPROVED', 'REJECTED'],
@@ -56,5 +62,8 @@ const expenseSchema = new mongoose.Schema(
 expenseSchema.index({ businessId: 1, date: -1 });
 expenseSchema.index({ businessId: 1, storeId: 1, date: -1 });
 expenseSchema.index({ businessId: 1, category: 1, date: -1 });
+expenseSchema.index({ businessId: 1, status: 1, date: -1 });
+expenseSchema.index({ businessId: 1, storeId: 1, status: 1, date: -1 });
+expenseSchema.index({ businessId: 1, paymentMethod: 1, date: -1 });
 
 module.exports = mongoose.model('Expense', expenseSchema);

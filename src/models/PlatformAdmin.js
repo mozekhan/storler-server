@@ -33,14 +33,17 @@ const platformAdminSchema = new mongoose.Schema(
         'payments:view',        // view payment history
         'audit:view',           // view platform audit logs
         'admins:manage',        // create/deactivate other admins
+        'platform:settings',    // system config (super admin)
+        'support:manage',       // business support operations
+        'notifications:manage', // platform announcements
       ],
       default: ['platform:stats'],
     },
 
     role: {
       type: String,
-      enum: ['SUPER_ADMIN', 'ADMIN'],  // SUPER_ADMIN = all permissions, cannot be removed
-      default: 'ADMIN',
+      enum: ['PLATFORM_SUPER_ADMIN', 'PLATFORM_ADMIN', 'SUPER_ADMIN', 'ADMIN'],
+      default: 'PLATFORM_ADMIN',
     },
 
     isActive: { type: Boolean, default: true, index: true },
@@ -77,7 +80,7 @@ platformAdminSchema.methods.comparePassword = function (candidate) {
 };
 
 platformAdminSchema.methods.hasPermission = function (permission) {
-  if (this.role === 'SUPER_ADMIN') return true;
+  if (this.role === 'PLATFORM_SUPER_ADMIN' || this.role === 'SUPER_ADMIN') return true;
   return this.permissions.includes(permission);
 };
 

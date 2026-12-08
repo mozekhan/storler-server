@@ -4,6 +4,8 @@ const router = express.Router();
 const { protectPlatform, requirePlatformPermission } = require('../middleware/platformAuth');
 const platformController = require('../controllers/platformController');
 const platformAdminController = require('../controllers/platformAdminController');
+const platformEmailController = require('../controllers/platformEmailController');
+const platformAnalyticsService = require('../reporting/services/platformAnalyticsService');
 const rateLimiters = require('../middleware/rateLimit');
 const responseCache = require('../middleware/responseCache');
 
@@ -27,6 +29,23 @@ router.get('/audit-logs', requirePlatformPermission('audit:view'), require('../c
 router.get('/stats', requirePlatformPermission('platform:stats'), responseCache(60), platformController.getStats);
 router.get('/analytics', requirePlatformPermission('platform:stats'), responseCache(120), platformController.getAnalytics);
 router.get('/health', requirePlatformPermission('platform:stats'), platformController.getHealth);
+
+// Phase 6: Granular SaaS Platform BI Analytics (SUPER_ADMIN / platform:stats only)
+const wrapPlatform = (fn) => async (req, res) => {
+  try {
+    const data = await fn();
+    res.json({ success: true, data });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+router.get('/analytics/overview', requirePlatformPermission('platform:stats'), responseCache(60), wrapPlatform(platformAnalyticsService.getPlatformOverview));
+router.get('/analytics/businesses', requirePlatformPermission('platform:stats'), responseCache(60), wrapPlatform(platformAnalyticsService.getPlatformOverview));
+router.get('/analytics/subscriptions', requirePlatformPermission('platform:stats'), responseCache(60), wrapPlatform(platformAnalyticsService.getSubscriptionAnalytics));
+router.get('/analytics/revenue', requirePlatformPermission('platform:stats'), responseCache(60), wrapPlatform(platformAnalyticsService.getPlatformRevenueAnalytics));
+router.get('/analytics/usage', requirePlatformPermission('platform:stats'), responseCache(60), wrapPlatform(platformAnalyticsService.getPlatformUsageAnalytics));
+router.get('/analytics/system', requirePlatformPermission('platform:stats'), wrapPlatform(platformAnalyticsService.getPlatformSystemOperations));
+router.get('/analytics/product-studio', requirePlatformPermission('platform:stats'), responseCache(60), wrapPlatform(platformAnalyticsService.getProductStudioAnalytics));
 
 // Users
 router.get('/users', requirePlatformPermission('users:manage'), platformController.getUsers);
@@ -56,5 +75,11 @@ router.get('/payments', requirePlatformPermission('payments:view'), platformCont
 router.get('/admins', requirePlatformPermission('admins:manage'), platformController.getAdmins);
 router.post('/admins', requirePlatformPermission('admins:manage'), platformController.createAdmin);
 router.patch('/admins/:id', requirePlatformPermission('admins:manage'), platformController.updateAdmin);
+
+// Bulk Email Campaigns (Resend)
+router.get('/emails/meta', requirePlatformPermission('users:manage'), platformEmailController.getMeta);
+router.post('/emails/preview-audience', requirePlatformPermission('users:manage'), platformEmailController.previewAudience);
+router.post('/emails/bulk', requirePlatformPermission('users:manage'), platformEmailController.sendBulk);
+router.get('/emails/history', requirePlatformPermission('users:manage'), platformEmailController.listHistory);
 
 module.exports = router;

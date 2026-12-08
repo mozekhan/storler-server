@@ -96,10 +96,12 @@ const receiptSchema = new mongoose.Schema(
 );
 
 receiptSchema.index({ storeId: 1, receiptNumber: 1 }, { unique: true });
-receiptSchema.index({ transactionId: 1 });
+receiptSchema.index({ transactionId: 1, createdAt: -1 });
 receiptSchema.index({ type: 1 });
 receiptSchema.index({ receiptNumber: 1 });
 receiptSchema.index({ createdAt: -1 });
 receiptSchema.index({ businessId: 1, createdAt: -1 });
+receiptSchema.index({ businessId: 1, storeId: 1, createdAt: -1 });
+receiptSchema.index({ businessId: 1, type: 1, createdAt: -1 });
 
 module.exports = mongoose.model("Receipt", receiptSchema);

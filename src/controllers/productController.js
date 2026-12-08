@@ -75,7 +75,13 @@ exports.getUserStores = async (req, res) => {
  */
 exports.getProducts = async (req, res) => {
   try {
-    const result = await ProductService.getProducts(req.query, req.user);
+    const baseUser = req.user?.toObject ? req.user.toObject() : { ...req.user };
+    const ctxUser = {
+      ...baseUser,
+      businessId: req.businessId || baseUser.businessId,
+      activeStoreId: req.activeStoreId || null,
+    };
+    const result = await ProductService.getProducts(req.query, ctxUser);
 
     res.json({
       success: true,

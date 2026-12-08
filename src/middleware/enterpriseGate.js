@@ -1,57 +1,60 @@
 // middleware/enterpriseGate.js
-//
-// Enterprise web dashboard authorization.
-//
-// Requires ALL of:
-//   1. Authenticated user (via protect middleware)
-//   2. Active business context (via tenantScope)
-//   3. Business has enterpriseDashboard feature enabled
-//   4. User's membership role is OWNER or ADMIN
-//
-// This is stricter than requireFeature alone — the enterprise dashboard
-// is an owner/admin tool, not a staff tool.
-
 const SubscriptionService = require('../services/subscriptionService');
-const { AppError } = require('./errorHandler');
+const { isBusinessOwnerRole } = require('../config/roles');
+const { AUTH_DENIAL_CODES, denyWithDiagnostic } = require('../utils/authDiagnostics');
 
 module.exports = async function enterpriseGate(req, res, next) {
   try {
     if (!req.businessId) {
-      return res.status(400).json({
-        success: false,
+      return denyWithDiagnostic(res, {
+        status: 400,
+        code: AUTH_DENIAL_CODES.BUSINESS_CONTEXT_MISSING,
         message: 'Business context required',
+        req,
       });
     }
 
-    // 1. Check entitlement
-    const hasEnterprise = await SubscriptionService.hasFeature(
-      req.businessId,
-      'enterpriseDashboard',
-    );
-    if (!hasEnterprise) {
-      return res.status(403).json({
-        success: false,
-        error: 'ENTERPRISE_REQUIRED',
+    // 1. Check authoritative subscription entitlement
+    const entitlement = await SubscriptionService.resolveBusinessEntitlements(req.businessId);
+    if (!entitlement.isActive) {
+      return denyWithDiagnostic(res, {
+        status: 403,
+        code: AUTH_DENIAL_CODES.SUBSCRIPTION_INACTIVE,
+        message: entitlement.reason || 'Active subscription required',
+        req,
+      });
+    }
+
+    if (!entitlement.hasFeature('enterpriseDashboard')) {
+      return denyWithDiagnostic(res, {
+        status: 403,
+        code: AUTH_DENIAL_CODES.FEATURE_NOT_INCLUDED,
         message:
-          'The Enterprise Web Dashboard requires an active Enterprise subscription. ' +
-          'Upgrade your plan to access this feature.',
+          'The Enterprise Web Dashboard requires an active Enterprise subscription. Upgrade your plan to access this feature.',
+        req,
+        details: { planCode: entitlement.planCode, provider: entitlement.provider },
       });
     }
 
-    // 2. Check role — OWNER or ADMIN only
-    const role = req.businessMembership?.role || null;
-    if (role !== 'OWNER' && role !== 'ADMIN') {
-      return res.status(403).json({
-        success: false,
-        error: 'INSUFFICIENT_ROLE',
-        message:
-          'The Enterprise Web Dashboard is available to business owners and administrators only.',
+    // 2. Check business role authorization — OWNER / BUSINESS_OWNER / ADMIN
+    const membershipRole = req.businessMembership?.role || null;
+    const isAllowedRole =
+      membershipRole === 'OWNER' ||
+      membershipRole === 'ADMIN' ||
+      (isBusinessOwnerRole(req.user?.role) && Boolean(req.businessMembership));
+
+    if (!isAllowedRole) {
+      return denyWithDiagnostic(res, {
+        status: 403,
+        code: AUTH_DENIAL_CODES.MISSING_PERMISSION,
+        message: 'The Enterprise Web Dashboard is available to business owners and administrators only.',
+        req,
+        details: { membershipRole },
       });
     }
 
-    // 3. Attach role to request for downstream controllers
-    req.enterpriseRole = role;
-
+    req.enterpriseRole = membershipRole || 'OWNER';
+    req.entitlement = entitlement;
     return next();
   } catch (error) {
     console.error('[enterpriseGate] error:', error);

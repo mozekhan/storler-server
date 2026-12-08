@@ -38,6 +38,28 @@ const inventorySchema = new mongoose.Schema(
       type: Number,
       default: 5,
     },
+    averageCost: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    damagedQuantity: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    expiredQuantity: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    inTransitQuantity: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    lastRestockedAt: Date,
+    lastSoldAt: Date,
     createdAt: {
       type: Date,
       default: Date.now,
@@ -54,5 +76,7 @@ const inventorySchema = new mongoose.Schema(
 
 inventorySchema.index({ productId: 1, storeId: 1 }, { unique: true });
 inventorySchema.index({ businessId: 1, storeId: 1 });
+inventorySchema.index({ businessId: 1, productId: 1 });
+inventorySchema.index({ businessId: 1, storeId: 1, quantity: 1 });
 
 module.exports = mongoose.model("Inventory", inventorySchema);

@@ -23,6 +23,14 @@ const enterpriseRoutes = require('./enterpriseRoutes');
 const platformRoutes = require('./platformRoutes');
 const expenseRoutes =  require('./expenseRoutes');
 const publicRoutes = require('./publicRoutes');
+const customerRoutes = require('./customerRoutes');
+const procurementRoutes = require('./procurementRoutes');
+const accountingRoutes = require('./accountingRoutes');
+const biRoutes = require('../reporting/routes/biRoutes');
+const productStudioRoutes = require('./productStudioRoutes');
+const catalogueRoutes = require('./catalogueRoutes');
+const quotationRoutes = require('./quotationRoutes');
+const documentDesignRoutes = require('./documentDesignRoutes');
 
 
 // Mount routes
@@ -43,8 +51,17 @@ router.use('/subscriptions', subscriptionRoutes);
 router.use('/product-field-config', productFieldConfigRoutes);
 router.use('/enterprise', enterpriseRoutes);
 router.use('/platform', platformRoutes);
+router.use('/v1/admin', platformRoutes);
 router.use('/expenses', expenseRoutes);
 router.use('/public', publicRoutes);
+router.use('/customers', customerRoutes);
+router.use('/accounting', accountingRoutes);
+router.use('/', procurementRoutes);
+router.use('/v1/reports', biRoutes);
+router.use('/v1/product-studio', productStudioRoutes);
+router.use('/v1/catalogues', catalogueRoutes);
+router.use('/v1/quotations', quotationRoutes);
+router.use('/v1/document-design', documentDesignRoutes);
 
 
 router.post(

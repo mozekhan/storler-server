@@ -44,7 +44,7 @@ router.get(
 // Generate receipt
 router.post(
   "/generate",
-  // rbacMiddleware(["transaction:read:own", "transaction:read:all"]),
+  rbacMiddleware(["transaction:read:own", "transaction:read:all", "transaction:create"]),
   receiptController.generateReceipt,
 );
 

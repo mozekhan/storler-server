@@ -24,6 +24,7 @@ const schemas = {
     password: Joi.string().min(8).required(),
     phone: Joi.string().required(),
     role: Joi.string().valid(
+      'BUSINESS_OWNER',
       'SUPER_ADMIN',
       'ADMIN',
       'SALES_MANAGER',

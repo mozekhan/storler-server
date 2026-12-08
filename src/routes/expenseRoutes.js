@@ -3,16 +3,18 @@ const express = require('express');
 const router = express.Router();
 const protect = require('../middleware/auth');
 const rbacMiddleware = require('../middleware/rbac');
+const { Permissions } = require('../config/roles');
 const tenantScope = require('../middleware/tenantScope');
 const expenseController = require('../controllers/expenseController');
 
 router.use(protect);
 router.use(tenantScope);
 
-router.get('/', rbacMiddleware(['payment:process', 'report:generate', 'store:manage']), expenseController.list);
-router.post('/', rbacMiddleware(['payment:process', 'store:manage']), expenseController.create);
-router.patch('/:id', rbacMiddleware(['payment:process', 'store:manage']), expenseController.update);
-router.delete('/:id', rbacMiddleware(['store:manage']), expenseController.remove);
-router.get('/summary', rbacMiddleware(['report:generate', 'store:manage']), expenseController.summary);
+router.get('/', rbacMiddleware([Permissions.EXPENSE_READ, Permissions.STORE_MANAGE]), expenseController.list);
+router.get('/summary', rbacMiddleware([Permissions.EXPENSE_READ, Permissions.REPORT_FINANCIAL_READ, Permissions.STORE_MANAGE]), expenseController.summary);
+router.get('/:id', rbacMiddleware([Permissions.EXPENSE_READ, Permissions.STORE_MANAGE]), expenseController.getById);
+router.post('/', rbacMiddleware([Permissions.EXPENSE_MANAGE, Permissions.STORE_MANAGE]), expenseController.create);
+router.patch('/:id', rbacMiddleware([Permissions.EXPENSE_MANAGE, Permissions.STORE_MANAGE]), expenseController.update);
+router.delete('/:id', rbacMiddleware([Permissions.EXPENSE_MANAGE, Permissions.STORE_MANAGE]), expenseController.remove);
 
 module.exports = router;

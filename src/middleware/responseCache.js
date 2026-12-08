@@ -1,19 +1,19 @@
 // middleware/responseCache.js
 //
-// Simple in-memory TTL cache. Works for single-instance deployments.
-// When you scale to multiple backend instances, replace with Redis
-// (the redis client is already configured in config/redis.js).
+// Business- and user-scoped in-memory TTL cache.
 
 const cache = new Map();
-const pending = new Map();
 
 const responseCache = (ttlSeconds = 60) => {
   return (req, res, next) => {
-    // Only cache GETs
     if (req.method !== 'GET') return next();
 
-    // Cache key: URL + user role (so business users don't get admin data)
-    const key = `${req.originalUrl}|${req.user?.role || 'anon'}`;
+    const biz = req.businessId ? String(req.businessId) : 'platform';
+    const store = req.activeStoreId ? String(req.activeStoreId) : 'all';
+    const actor = req.platformAdmin?._id
+      ? `pa:${req.platformAdmin._id}`
+      : `u:${req.user?._id || 'anon'}:${req.user?.role || 'anon'}`;
+    const key = `${biz}|${store}|${actor}|${req.originalUrl}`;
 
     const cached = cache.get(key);
     if (cached && Date.now() < cached.expiresAt) {
@@ -21,7 +21,6 @@ const responseCache = (ttlSeconds = 60) => {
       return res.json(cached.body);
     }
 
-    // Store original res.json to intercept
     const originalJson = res.json.bind(res);
     res.json = (body) => {
       if (res.statusCode === 200 && body?.success) {
@@ -38,7 +37,17 @@ const responseCache = (ttlSeconds = 60) => {
   };
 };
 
-// Periodic cleanup — every 5 minutes
+responseCache.invalidateBusiness = (businessId) => {
+  const prefix = `${String(businessId)}|`;
+  for (const key of cache.keys()) {
+    if (key.startsWith(prefix)) cache.delete(key);
+  }
+};
+
+responseCache.clearAll = () => {
+  cache.clear();
+};
+
 setInterval(() => {
   const now = Date.now();
   for (const [key, entry] of cache.entries()) {

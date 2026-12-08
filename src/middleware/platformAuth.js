@@ -1,6 +1,8 @@
 // middleware/platformAuth.js
 const PlatformJWTService = require('../config/platformJwt');
 const PlatformAdmin = require('../models/PlatformAdmin');
+const { isPlatformSuperAdmin, normalizePlatformRole } = require('../config/roles');
+const { AUTH_DENIAL_CODES, denyWithDiagnostic } = require('../utils/authDiagnostics');
 
 const protectPlatform = async (req, res, next) => {
   try {
@@ -26,9 +28,15 @@ const protectPlatform = async (req, res, next) => {
       return res.status(401).json({ success: false, message: 'Admin not found' });
     }
     if (!admin.isActive) {
-      return res.status(403).json({ success: false, message: 'Admin account deactivated' });
+      return denyWithDiagnostic(res, {
+        status: 403,
+        code: AUTH_DENIAL_CODES.INVALID_PLATFORM_ROLE,
+        message: 'Admin account deactivated',
+        req,
+      });
     }
 
+    admin.normalizedRole = normalizePlatformRole(admin.role);
     req.platformAdmin = admin;
     next();
   } catch (error) {
@@ -43,20 +51,50 @@ const protectPlatform = async (req, res, next) => {
 };
 
 /**
+ * Require one of the allowed platform roles (PLATFORM_SUPER_ADMIN, PLATFORM_ADMIN).
+ */
+const requirePlatformRole = (...allowedRoles) => {
+  const flat = allowedRoles.flat().map(normalizePlatformRole);
+  return (req, res, next) => {
+    if (!req.platformAdmin) {
+      return res.status(401).json({ success: false, message: 'Platform authentication required' });
+    }
+    const adminNormRole = normalizePlatformRole(req.platformAdmin.role);
+    if (isPlatformSuperAdmin(req.platformAdmin.role)) {
+      return next();
+    }
+    if (!flat.includes(adminNormRole)) {
+      return denyWithDiagnostic(res, {
+        status: 403,
+        code: AUTH_DENIAL_CODES.INVALID_PLATFORM_ROLE,
+        message: 'Insufficient platform role privileges',
+        req,
+        details: { requiredRoles: flat, actualRole: adminNormRole },
+      });
+    }
+    next();
+  };
+};
+
+/**
  * Require a specific platform permission.
- * SUPER_ADMIN bypasses all checks.
+ * PLATFORM_SUPER_ADMIN bypasses granular permission checks;
+ * PLATFORM_ADMIN must hold the explicit permission.
  */
 const requirePlatformPermission = (permission) => (req, res, next) => {
   if (!req.platformAdmin) {
     return res.status(401).json({ success: false, message: 'Not authenticated' });
   }
   if (!req.platformAdmin.hasPermission(permission)) {
-    return res.status(403).json({
-      success: false,
+    return denyWithDiagnostic(res, {
+      status: 403,
+      code: AUTH_DENIAL_CODES.INVALID_PLATFORM_ROLE,
       message: `Platform permission required: ${permission}`,
+      req,
+      details: { requiredPermission: permission },
     });
   }
   next();
 };
 
-module.exports = { protectPlatform, requirePlatformPermission };
+module.exports = { protectPlatform, requirePlatformRole, requirePlatformPermission };

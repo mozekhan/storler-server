@@ -3,18 +3,75 @@ const Subscription = require('../models/Subscription');
 const Plan = require('../models/Plan');
 const UsageCounter = require('../models/UsageCounter');
 const { AppError } = require('../middleware/errorHandler');
+const { mergePlanEntitlements } = require('../config/planDefaults');
+
+const ENTITLEMENT_CACHE_TTL_MS = 15 * 1000; // 15s micro-cache; invalidated on any mutation
+const DEFAULT_GRACE_PERIOD_DAYS = Number(process.env.SUBSCRIPTION_GRACE_DAYS || 5);
+
+const FEATURE_ALIASES = {
+  enterprise_dashboard: 'enterpriseDashboard',
+  enterpriseDashboard: 'enterpriseDashboard',
+  advanced_reports: 'advancedReports',
+  advancedReports: 'advancedReports',
+  warehouse_management: 'warehouseManagement',
+  warehouseManagement: 'warehouseManagement',
+  multi_store: 'multiStore',
+  multiStore: 'multiStore',
+  custom_product_fields: 'customProductFields',
+  customProductFields: 'customProductFields',
+  custom_pricing: 'customPricing',
+  customPricing: 'customPricing',
+  api_access: 'apiAccess',
+  apiAccess: 'apiAccess',
+  ai_product_studio: 'aiProductStudio',
+  aiProductStudio: 'aiProductStudio',
+  product_catalogue: 'productCatalogue',
+  productCatalogue: 'productCatalogue',
+  catalogue_pdf_export: 'cataloguePdfExport',
+  cataloguePdfExport: 'cataloguePdfExport',
+  quotation_management: 'quotationManagement',
+  quotationManagement: 'quotationManagement',
+  quotation_pdf_export: 'quotationPdfExport',
+  quotationPdfExport: 'quotationPdfExport',
+  custom_document_templates: 'customDocumentTemplates',
+  customDocumentTemplates: 'customDocumentTemplates',
+};
+
+function mapToPlainObject(mapOrObj) {
+  if (!mapOrObj) return {};
+  if (mapOrObj instanceof Map || typeof mapOrObj.entries === 'function') {
+    return Object.fromEntries(mapOrObj.entries());
+  }
+  return { ...mapOrObj };
+}
 
 class SubscriptionService {
+  constructor() {
+    this._entitlementCache = new Map();
+  }
+
+  invalidateBusinessEntitlements(businessId) {
+    if (!businessId) {
+      this._entitlementCache.clear();
+      return;
+    }
+    this._entitlementCache.delete(String(businessId));
+  }
+
   /**
-   * Get the current active subscription for a business.
-   * Returns { subscription, plan } or throws 403 if none/invalid.
+   * Single Source of Truth for active subscription + live plan resolution.
+   * Handles TRIAL, ACTIVE, PAST_DUE, grace windows, manual grants, and expiry.
    */
   async getActiveSubscription(businessId) {
+    if (!businessId) {
+      throw new AppError('Business context required', 400, 'BUSINESS_CONTEXT_MISSING');
+    }
+
     const subscription = await Subscription.findOne({
       businessId,
       status: { $in: ['TRIAL', 'ACTIVE', 'PAST_DUE'] },
     })
-      .sort({ currentPeriodEnd: -1 })
+      .sort({ currentPeriodEnd: -1, createdAt: -1 })
       .populate('planId');
 
     if (!subscription) {
@@ -25,51 +82,182 @@ class SubscriptionService {
       );
     }
 
-    // Check expiration — grace period logic
     const now = new Date();
     if (subscription.currentPeriodEnd && now > subscription.currentPeriodEnd) {
-      // If we're past grace period end, mark expired
-      if (subscription.gracePeriodEnd && now > subscription.gracePeriodEnd) {
+      // Automatically grant default grace period on first transition past period end
+      let graceEnd = subscription.gracePeriodEnd;
+      if (!graceEnd && DEFAULT_GRACE_PERIOD_DAYS > 0 && subscription.status !== 'PAST_DUE') {
+        graceEnd = new Date(
+          subscription.currentPeriodEnd.getTime() + DEFAULT_GRACE_PERIOD_DAYS * 24 * 60 * 60 * 1000,
+        );
+        subscription.gracePeriodEnd = graceEnd;
+      }
+
+      if (graceEnd && now <= graceEnd) {
+        if (subscription.status !== 'PAST_DUE') {
+          subscription.status = 'PAST_DUE';
+          await subscription.save();
+        }
+      } else {
         subscription.status = 'EXPIRED';
         await subscription.save();
+        this.invalidateBusinessEntitlements(businessId);
         throw new AppError(
-          'Your subscription has expired. Please renew to continue.',
+          'Your subscription has expired. Your account is in read-only mode — please renew to continue.',
           403,
           'SUBSCRIPTION_EXPIRED',
         );
       }
-      // Within grace period — allowed but flagged
-      subscription.status = 'PAST_DUE';
-      await subscription.save();
     }
 
-    return { subscription, plan: subscription.planId };
+    let plan = subscription.planId;
+    if (!plan && subscription.planCode) {
+      plan = await Plan.findOne({ code: subscription.planCode });
+    }
+
+    // Build synthesized fallback plan from snapshot if plan document isn't linked
+    if (!plan) {
+      const snap = subscription.planSnapshot || {};
+      plan = {
+        code: subscription.planCode,
+        name: subscription.planCode,
+        priceNGN: 0,
+        priceUSD: 0,
+        interval: 'MONTHLY',
+        features: new Map(Object.entries(mapToPlainObject(snap.features))),
+        limits: new Map(Object.entries(mapToPlainObject(snap.limits))),
+      };
+    }
+
+    return { subscription, plan };
   }
 
   /**
-   * Does this business's plan include a feature?
+   * Unified business entitlement resolver used across middleware, controllers, and APIs.
+   * Never throws on inactive subscription — returns structured `{ isActive, hasFeature, getLimit, ... }`.
+   */
+  async resolveBusinessEntitlements(businessId, { bypassCache = false } = {}) {
+    if (!businessId) {
+      return {
+        isActive: false,
+        reason: 'Business context required',
+        errorCode: 'BUSINESS_CONTEXT_MISSING',
+        planCode: null,
+        planName: null,
+        provider: null,
+        isManualGrant: false,
+        status: 'NONE',
+        features: {},
+        limits: {},
+        subscription: null,
+        plan: null,
+        hasFeature: () => false,
+        getLimit: () => 0,
+      };
+    }
+
+    const cacheKey = String(businessId);
+    if (!bypassCache) {
+      const cached = this._entitlementCache.get(cacheKey);
+      if (cached && Date.now() < cached.expiresAt) {
+        return cached.value;
+      }
+    }
+
+    try {
+      const { subscription, plan } = await this.getActiveSubscription(businessId);
+      const snap = subscription.planSnapshot || {};
+      const planCode = plan?.code || subscription.planCode;
+      const { features, limits, normalizedCode } = mergePlanEntitlements(
+        planCode,
+        mapToPlainObject(snap.features),
+        mapToPlainObject(plan?.features),
+        mapToPlainObject(snap.limits),
+        mapToPlainObject(plan?.limits),
+      );
+
+      const isEnterpriseCode = normalizedCode === 'ENTERPRISE';
+
+      const result = {
+        isActive: true,
+        reason: null,
+        errorCode: null,
+        planCode: plan?.code || subscription.planCode,
+        planName: plan?.name || subscription.planCode,
+        provider: subscription.provider,
+        isManualGrant: subscription.provider === 'MANUAL',
+        status: subscription.status,
+        currentPeriodStart: subscription.currentPeriodStart,
+        currentPeriodEnd: subscription.currentPeriodEnd,
+        features,
+        limits,
+        subscription,
+        plan,
+        hasFeature(key) {
+          const canonical = FEATURE_ALIASES[key] || key;
+          if (features[canonical] === true || features[key] === true) return true;
+          if (
+            isEnterpriseCode &&
+            features[canonical] !== false &&
+            [
+              'enterpriseDashboard',
+              'productCatalogue',
+              'cataloguePdfExport',
+              'quotationManagement',
+              'quotationPdfExport',
+              'customDocumentTemplates',
+              'aiProductStudio',
+            ].includes(canonical)
+          ) {
+            return true;
+          }
+          return false;
+        },
+        getLimit(key) {
+          const v = limits[key];
+          return typeof v === 'number' ? v : 0;
+        },
+      };
+
+      this._entitlementCache.set(cacheKey, {
+        value: result,
+        expiresAt: Date.now() + ENTITLEMENT_CACHE_TTL_MS,
+      });
+      return result;
+    } catch (err) {
+      return {
+        isActive: false,
+        reason: err.message || 'Subscription inactive',
+        errorCode: err.errorCode || 'SUBSCRIPTION_INACTIVE',
+        planCode: null,
+        planName: null,
+        provider: null,
+        isManualGrant: false,
+        status: err.errorCode === 'SUBSCRIPTION_EXPIRED' ? 'EXPIRED' : 'NONE',
+        features: {},
+        limits: {},
+        subscription: null,
+        plan: null,
+        hasFeature: () => false,
+        getLimit: () => 0,
+      };
+    }
+  }
+
+  /**
+   * Does this business's active plan include a feature?
    */
   async hasFeature(businessId, featureKey) {
-    try {
-      const { plan } = await this.getActiveSubscription(businessId);
-      return plan.features?.get(featureKey) === true;
-    } catch {
-      // No subscription = no features
-      return false;
-    }
+    const ent = await this.resolveBusinessEntitlements(businessId);
+    return ent.isActive && ent.hasFeature(featureKey);
   }
 
   /**
    * What is the limit for a resource? -1 = unlimited.
    */
   async getLimit(businessId, limitKey) {
-    try {
-      const { plan } = await this.getActiveSubscription(businessId);
-      const v = plan.limits?.get(limitKey);
-      return typeof v === 'number' ? v : 0;
-    } catch {
-      return 0;
-    }
+    const ent = await this.resolveBusinessEntitlements(businessId);
+    return ent.isActive ? ent.getLimit(limitKey) : 0;
   }
 
   /**
@@ -92,12 +280,10 @@ class SubscriptionService {
       });
     }
 
-    // If the counter has the key, use it. Otherwise count live.
     if (counter.counters.get(limitKey) !== undefined) {
       return counter.counters.get(limitKey);
     }
 
-    // Live count fallback
     const Model = this._modelForLimit(limitKey);
     if (!Model) return 0;
     const count = await Model.countDocuments({ businessId });
@@ -111,35 +297,32 @@ class SubscriptionService {
       products: require('../models/Product'),
       stores: require('../models/Store'),
       staff: require('../models/User'),
-      warehouses: require('../models/Inventory'), // placeholder until Phase 4 adds Warehouse model
+      warehouses: require('../models/Inventory'),
       businesses: require('../models/Business'),
       categories: require('../models/Product'),
+      customers: require('../models/Customer'),
     };
     return map[limitKey];
   }
 
-  /**
-   * Check whether incrementing a limit would exceed the plan.
-   * Throws AppError with a clear upgrade message if not allowed.
-   */
   async checkLimit(businessId, limitKey, increment = 1) {
-    const limit = await this.getLimit(businessId, limitKey);
+    const ent = await this.resolveBusinessEntitlements(businessId);
+    if (!ent.isActive) {
+      throw new AppError(ent.reason || 'Active subscription required', 403, ent.errorCode || 'SUBSCRIPTION_INACTIVE');
+    }
+    const limit = ent.getLimit(limitKey);
     if (limit === -1) return; // unlimited
 
     const usage = await this.getUsage(businessId, limitKey);
     if (usage + increment > limit) {
-      const { plan } = await this.getActiveSubscription(businessId);
       throw new AppError(
-        `You have reached the maximum number of ${limitKey} on your ${plan.name} plan (${limit}). Upgrade your plan to add more.`,
+        `You have reached the maximum number of ${limitKey} on your ${ent.planName || ent.planCode} plan (${limit}). Upgrade your plan to add more.`,
         403,
         'LIMIT_EXCEEDED',
       );
     }
   }
 
-  /**
-   * Increment a usage counter (call after successful creation).
-   */
   async incrementUsage(businessId, limitKey, by = 1) {
     const now = new Date();
     const periodStart = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -163,6 +346,147 @@ class SubscriptionService {
       { $inc: { [`counters.${limitKey}`]: -by } },
     );
   }
+
+  /**
+   * Proactive expiration & renewal reminder sweep (called on server startup + every 6h).
+   * - Sends renewal reminders at 7d, 3d, 1d before expiry
+   * - Moves overdue ACTIVE/TRIAL subscriptions into PAST_DUE (5-day grace window)
+   * - Marks PAST_DUE subscriptions past gracePeriodEnd as EXPIRED (read-only mode)
+   */
+  async runExpirationSweep() {
+    const now = new Date();
+    const Business = require('../models/Business');
+    const User = require('../models/User');
+    let emailService = null;
+    try {
+      emailService = require('./emailService');
+    } catch (_) {
+      emailService = null;
+    }
+
+    const resolveOwner = async (businessId) => {
+      const biz = await Business.findById(businessId).select('name ownerId').lean();
+      if (!biz?.ownerId) return { biz, owner: null };
+      const owner = await User.findById(biz.ownerId).select('name email').lean();
+      return { biz, owner };
+    };
+
+    // 1. Move ACTIVE/TRIAL past currentPeriodEnd -> PAST_DUE (with grace) or EXPIRED
+    const overdue = await Subscription.find({
+      status: { $in: ['TRIAL', 'ACTIVE'] },
+      currentPeriodEnd: { $lt: now },
+      planCode: { $ne: 'FREE' },
+    });
+
+    for (const sub of overdue) {
+      const graceEnd =
+        sub.gracePeriodEnd ||
+        new Date(sub.currentPeriodEnd.getTime() + DEFAULT_GRACE_PERIOD_DAYS * 24 * 60 * 60 * 1000);
+      sub.gracePeriodEnd = graceEnd;
+
+      if (now <= graceEnd) {
+        sub.status = 'PAST_DUE';
+        await sub.save();
+        this.invalidateBusinessEntitlements(sub.businessId);
+        if (emailService) {
+          const { biz, owner } = await resolveOwner(sub.businessId);
+          if (owner?.email) {
+            emailService
+              .sendSubscriptionGracePeriodEmail({
+                to: owner.email,
+                ownerName: owner.name,
+                businessName: biz?.name,
+                planName: sub.planCode,
+                gracePeriodEnd: graceEnd,
+              })
+              .catch(() => {});
+          }
+        }
+      } else {
+        sub.status = 'EXPIRED';
+        await sub.save();
+        this.invalidateBusinessEntitlements(sub.businessId);
+        if (emailService) {
+          const { biz, owner } = await resolveOwner(sub.businessId);
+          if (owner?.email) {
+            emailService
+              .sendSubscriptionExpiredEmail({
+                to: owner.email,
+                ownerName: owner.name,
+                businessName: biz?.name,
+                planName: sub.planCode,
+              })
+              .catch(() => {});
+          }
+        }
+      }
+    }
+
+    // 2. Move PAST_DUE past gracePeriodEnd -> EXPIRED
+    const pastGrace = await Subscription.find({
+      status: 'PAST_DUE',
+      gracePeriodEnd: { $lt: now },
+    });
+
+    for (const sub of pastGrace) {
+      sub.status = 'EXPIRED';
+      await sub.save();
+      this.invalidateBusinessEntitlements(sub.businessId);
+      if (emailService) {
+        const { biz, owner } = await resolveOwner(sub.businessId);
+        if (owner?.email) {
+          emailService
+            .sendSubscriptionExpiredEmail({
+              to: owner.email,
+              ownerName: owner.name,
+              businessName: biz?.name,
+              planName: sub.planCode,
+            })
+            .catch(() => {});
+        }
+      }
+    }
+
+    // 3. Send upcoming expiry reminders (7d, 3d, 1d)
+    if (emailService) {
+      const sevenDaysOut = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+      const expiringSoon = await Subscription.find({
+        status: { $in: ['TRIAL', 'ACTIVE'] },
+        planCode: { $ne: 'FREE' },
+        currentPeriodEnd: { $gt: now, $lte: sevenDaysOut },
+      });
+
+      for (const sub of expiringSoon) {
+        const daysLeft = Math.ceil((sub.currentPeriodEnd.getTime() - now.getTime()) / (24 * 60 * 60 * 1000));
+        if (![7, 3, 1].includes(daysLeft)) continue;
+        const reminderKey = `reminder_${daysLeft}d_${sub.currentPeriodEnd.toISOString().slice(0, 10)}`;
+        const sentReminders = sub.metadata?.sentReminders || [];
+        if (sentReminders.includes(reminderKey)) continue;
+
+        const { biz, owner } = await resolveOwner(sub.businessId);
+        if (owner?.email) {
+          await emailService
+            .sendSubscriptionExpiringSoonEmail({
+              to: owner.email,
+              ownerName: owner.name,
+              businessName: biz?.name,
+              planName: sub.planCode,
+              daysLeft,
+              expiresAt: sub.currentPeriodEnd,
+            })
+            .catch(() => {});
+
+          sub.metadata = {
+            ...(sub.metadata || {}),
+            sentReminders: [...sentReminders, reminderKey],
+          };
+          sub.markModified('metadata');
+          await sub.save();
+        }
+      }
+    }
+  }
 }
 
 module.exports = new SubscriptionService();
+module.exports.FEATURE_ALIASES = FEATURE_ALIASES;

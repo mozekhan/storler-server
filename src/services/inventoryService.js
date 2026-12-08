@@ -7,6 +7,7 @@ const BaseService = require("./baseService");
 const NotificationService = require("./notificationService");
 const { AppError } = require("../middleware/errorHandler");
 const AuditLog = require("../models/AuditLog");
+const StockMovement = require("../models/StockMovement");
 
 class InventoryService extends BaseService {
   /**
@@ -68,13 +69,31 @@ class InventoryService extends BaseService {
       );
     }
 
+    const beforeQuantity = inventory.quantity;
     inventory.quantity -= quantity;
     inventory.reservedQuantity = Math.max(0, inventory.reservedQuantity - quantity);
+    inventory.lastSoldAt = new Date();
     await inventory.save();
 
+    const product = await Product.findById(productId);
+    const unitCost = inventory.averageCost || product?.costPrice || 0;
+    await StockMovement.create({
+      businessId: inventory.businessId,
+      storeId,
+      productId,
+      inventoryId: inventory._id,
+      type: "SALE_RELEASE",
+      quantityDelta: -quantity,
+      beforeQuantity,
+      afterQuantity: inventory.quantity,
+      unitCost,
+      totalCost: -(unitCost * quantity),
+      referenceType: "Transaction",
+      reason: "Stock released for sale",
+    }).catch(() => {});
+
     // Check low stock
-    if (inventory.quantity <= inventory.reorderPoint) {
-      const product = await Product.findById(productId);
+    if (inventory.quantity <= inventory.reorderPoint && product) {
       await NotificationService.sendLowStockNotification(product, inventory);
     }
 
@@ -121,7 +140,36 @@ class InventoryService extends BaseService {
 
     inventory.quantity = newQuantity;
     inventory.lastCounted = new Date();
+    if (quantity > 0) inventory.lastRestockedAt = new Date();
+    const reasonLower = String(reason || "").toLowerCase();
+    let movementType = quantity > 0 ? "ADJUSTMENT_IN" : "ADJUSTMENT_OUT";
+    if (reasonLower.includes("damage")) {
+      movementType = "DAMAGE";
+      if (quantity < 0) inventory.damagedQuantity = (inventory.damagedQuantity || 0) + Math.abs(quantity);
+    } else if (reasonLower.includes("expir")) {
+      movementType = "EXPIRED";
+      if (quantity < 0) inventory.expiredQuantity = (inventory.expiredQuantity || 0) + Math.abs(quantity);
+    } else if (reasonLower.includes("missing") || reasonLower.includes("shrink") || reasonLower.includes("theft")) {
+      movementType = "MISSING";
+    }
     await inventory.save();
+
+    const unitCost = inventory.averageCost || inventory.productId?.costPrice || 0;
+    await StockMovement.create({
+      businessId: inventory.businessId,
+      storeId,
+      productId,
+      inventoryId: inventory._id,
+      type: movementType,
+      quantityDelta: quantity,
+      beforeQuantity,
+      afterQuantity: inventory.quantity,
+      unitCost,
+      totalCost: unitCost * quantity,
+      referenceType: "Manual",
+      reason,
+      performedBy: userId,
+    }).catch(() => {});
 
     await this.auditLog(
       userId,

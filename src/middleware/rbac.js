@@ -1,51 +1,78 @@
-// ✅ Round 6 #9 / 14 #5: prevent role escalation.
-// Call this from any route that mutates a user's role.
+const { Roles, isBusinessOwnerRole } = require('../config/roles');
+const { AUTH_DENIAL_CODES, denyWithDiagnostic } = require('../utils/authDiagnostics');
+
 const canAssignRole = (callerRole, targetRole) => {
-  if (callerRole === 'SUPER_ADMIN') return true;
-  // No one but SUPER_ADMIN can create or assign SUPER_ADMIN
-  if (targetRole === 'SUPER_ADMIN') return false;
-  // Admins can assign any non-SUPER_ADMIN role
-  if (callerRole === 'ADMIN') return true;
-  // Managers can only assign staff-level roles
-  const managerRoles = ['SALES_MANAGER', 'FINANCE_MANAGER', 'WAREHOUSE_MANAGER'];
-  if (managerRoles.includes(callerRole)) {
-    return ['SALES_ATTENDANT', 'FINANCE_CASHIER', 'WAREHOUSE_STAFF'].includes(targetRole);
+  // Business users can never assign platform-domain roles
+  if (['PLATFORM_SUPER_ADMIN', 'PLATFORM_ADMIN'].includes(targetRole)) {
+    return false;
   }
+
+  if (isBusinessOwnerRole(callerRole)) {
+    return Object.values(Roles).includes(targetRole);
+  }
+
+  // Cannot create or promote someone to Business Owner or legacy Super Admin
+  if (targetRole === Roles.BUSINESS_OWNER || targetRole === Roles.SUPER_ADMIN) {
+    return false;
+  }
+
+  if (callerRole === Roles.ADMIN) {
+    return Object.values(Roles).includes(targetRole);
+  }
+
+  const managerRoles = [Roles.SALES_MANAGER, Roles.FINANCE_MANAGER, Roles.WAREHOUSE_MANAGER];
+  if (managerRoles.includes(callerRole)) {
+    return [Roles.SALES_ATTENDANT, Roles.FINANCE_CASHIER, Roles.WAREHOUSE_STAFF].includes(targetRole);
+  }
+
   return false;
 };
 
+/**
+ * Business RBAC permission check.
+ * Accepts either an array of permissions or multiple string arguments.
+ */
+const rbacMiddleware = (...args) => {
+  const flatPermissions = args.flat().filter(Boolean);
 
-const rbacMiddleware = (requiredPermissions = []) => {
   return (req, res, next) => {
     const user = req.user;
-
     if (!user) {
       return res.status(401).json({
         success: false,
-        message: "User not authenticated",
+        message: 'User not authenticated',
       });
     }
 
-    // Super Admin bypasses permission checks
-    if (user.role === "SUPER_ADMIN") {
+    // Verified business owners (scoped strictly to req.businessMembership) hold full business permissions
+    const isVerifiedOwner =
+      req.businessMembership?.role === 'OWNER' ||
+      (isBusinessOwnerRole(user.role) && Boolean(req.businessMembership));
+
+    if (isVerifiedOwner || isBusinessOwnerRole(user.role)) {
+      return next();
+    }
+
+    if (flatPermissions.length === 0) {
       return next();
     }
 
     const permissions = user.permissions || [];
-
-    // User needs ANY of the required permissions
-    const hasPermission = requiredPermissions.some(permission =>
-      permissions.includes(permission)
+    const hasPermission = flatPermissions.some((permission) =>
+      permissions.includes(permission),
     );
 
     if (!hasPermission) {
-      return res.status(403).json({
-        success: false,
-        message: "Insufficient permissions",
+      return denyWithDiagnostic(res, {
+        status: 403,
+        code: AUTH_DENIAL_CODES.MISSING_PERMISSION,
+        message: 'Insufficient permissions for this action',
+        req,
+        details: { requiredPermissions: flatPermissions },
       });
     }
 
-    next();
+    return next();
   };
 };
 

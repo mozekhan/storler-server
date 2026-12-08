@@ -105,6 +105,7 @@ class BusinessService extends BaseService {
               businessId: business._id,
               userId,
               role: 'OWNER',
+              legacyRole: 'BUSINESS_OWNER',
               storeAccess: [],     // Owner has access to all stores
               status: 'ACTIVE',
               joinedAt: new Date(),

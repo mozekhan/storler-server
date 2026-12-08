@@ -4,10 +4,12 @@
 
 const User = require('../models/User');
 const Store = require('../models/Store');
+const BusinessMembership = require('../models/BusinessMembership');
 const AuditLog = require('../models/AuditLog');
 const SecurityConfig = require('../config/security');
 const { AppError } = require('../middleware/errorHandler');
 const StoreService = require('../services/storeService');
+const { isBusinessOwnerRole } = require('../config/roles');
 
 /**
  * Create user - ENHANCED with store assignment logic
@@ -212,16 +214,16 @@ exports.createUser = async (req, res) => {
     let assignedStoreId = null;
     let assignedStores = [];
 
-    // ✅ FIX: Super Admin gets ALL stores
-    if (role === 'SUPER_ADMIN') {
-      // Super admin has access to ALL active stores
-      const allStores = await Store.find({ isActive: true }).select('_id');
+    const businessFilter = req.businessId ? { businessId: req.businessId } : {};
+
+    // Business owners get all active stores strictly within this business
+    if (isBusinessOwnerRole(role)) {
+      const allStores = await Store.find({ isActive: true, ...businessFilter }).select('_id');
       assignedStores = allStores.map(s => s._id);
-      assignedStoreId = null; // Super admin doesn't have a single store
+      assignedStoreId = null;
     } else {
-      // For non-super admin roles
       if (!storeId) {
-        const stores = await Store.find({ isActive: true });
+        const stores = await Store.find({ isActive: true, ...businessFilter });
         if (stores.length === 0) {
           return res.status(400).json({
             success: false,
@@ -237,11 +239,11 @@ exports.createUser = async (req, res) => {
           });
         }
       } else {
-        const store = await Store.findOne({ _id: storeId, isActive: true });
+        const store = await Store.findOne({ _id: storeId, isActive: true, ...businessFilter });
         if (!store) {
           return res.status(404).json({
             success: false,
-            message: 'Store not found or inactive'
+            message: 'Store not found in active business or inactive'
           });
         }
         assignedStoreId = storeId;
@@ -249,7 +251,7 @@ exports.createUser = async (req, res) => {
     }
 
     // Check permission to create this role
-    if (req.user.role !== 'SUPER_ADMIN') {
+    if (!isBusinessOwnerRole(req.user.role) && req.businessMembership?.role !== 'OWNER') {
       const roleHierarchy = {
         'ADMIN': ['SALES_MANAGER', 'SALES_ATTENDANT', 'FINANCE_MANAGER', 'FINANCE_CASHIER', 'WAREHOUSE_MANAGER', 'WAREHOUSE_STAFF'],
         'SALES_MANAGER': ['SALES_ATTENDANT'],
@@ -258,17 +260,19 @@ exports.createUser = async (req, res) => {
       };
       
       const allowedRoles = roleHierarchy[req.user.role] || [];
-      if (!allowedRoles.includes(role) && req.user.role !== 'SUPER_ADMIN') {
+      if (!allowedRoles.includes(role)) {
         return res.status(403).json({
           success: false,
+          code: 'MISSING_PERMISSION',
           message: `You don't have permission to create users with role ${role}`
         });
       }
 
-      // Non-super admin can only create users in their store
-      if (assignedStoreId && assignedStoreId.toString() !== req.user.storeId?.toString()) {
+      // Non-owner admins/managers can only create users in their assigned store
+      if (assignedStoreId && req.user.storeId && assignedStoreId.toString() !== req.user.storeId?.toString()) {
         return res.status(403).json({
           success: false,
+          code: 'STORE_ACCESS_DENIED',
           message: 'You can only create users in your own store'
         });
       }
@@ -282,26 +286,51 @@ exports.createUser = async (req, res) => {
       password,
       phone: SecurityConfig.sanitizeInput(phone),
       role,
+      currentBusinessId: req.businessId || undefined,
       isActive: true,
       permissions: permissions || [],
     };
 
-    // ✅ FIX: Only set storeId for non-super admin
-    if (role !== 'SUPER_ADMIN') {
+    if (!isBusinessOwnerRole(role)) {
       userData.storeId = assignedStoreId;
       userData.currentStoreId = assignedStoreId;
     } else {
-      // Super admin gets assignedStores (all stores) and no storeId
       userData.assignedStores = assignedStores;
       userData.currentStoreId = assignedStores.length > 0 ? assignedStores[0] : null;
-      // ✅ IMPORTANT: Do NOT set storeId for super admin
     }
 
     const user = new User(userData);
     await user.save();
 
+    // Ensure staff/user is immediately bound to the active business via BusinessMembership
+    if (req.businessId) {
+      const membershipRole = isBusinessOwnerRole(role)
+        ? 'OWNER'
+        : role === 'ADMIN'
+        ? 'ADMIN'
+        : ['SALES_MANAGER', 'FINANCE_MANAGER', 'WAREHOUSE_MANAGER'].includes(role)
+        ? 'MANAGER'
+        : 'STAFF';
+      await BusinessMembership.findOneAndUpdate(
+        { businessId: req.businessId, userId: user._id },
+        {
+          $setOnInsert: {
+            role: membershipRole,
+            legacyRole: role,
+            storeAccess: assignedStoreId ? [assignedStoreId] : [],
+            permissions: permissions || [],
+            status: 'ACTIVE',
+            invitedBy: req.user._id,
+            joinedAt: new Date(),
+          },
+        },
+        { upsert: true, new: true },
+      ).catch(() => {});
+    }
+
     // Log audit
     await AuditLog.create({
+      businessId: req.businessId || user.businessId || req.user?.currentBusinessId || req.user?.businessId,
       actorId: req.user._id,
       actorRole: req.user.role,
       action: 'CREATE',
@@ -809,6 +838,7 @@ exports.updateUser = async (req, res) => {
 
     // Log audit
     await AuditLog.create({
+      businessId: req.businessId || user.businessId || req.user?.currentBusinessId || req.user?.businessId,
       actorId: req.user._id,
       actorRole: req.user.role,
       action: 'UPDATE',
@@ -907,6 +937,7 @@ exports.deleteUser = async (req, res) => {
     await user.save();
 
     await AuditLog.create({
+      businessId: req.businessId || user.businessId || req.user?.currentBusinessId || req.user?.businessId,
       actorId: req.user._id,
       actorRole: req.user.role,
       action: 'DELETE',
@@ -951,7 +982,11 @@ exports.switchStore = async (req, res) => {
     }
 
     // Use StoreService to switch
-    const result = await StoreService.switchUserStore(req.user._id, storeId);
+    const result = await StoreService.switchUserStore(
+      req.user._id,
+      storeId,
+      req.businessMembership || null,
+    );
 
     res.json({
       success: true,

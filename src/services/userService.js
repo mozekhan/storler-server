@@ -3,7 +3,8 @@ const User = require('../models/User');
 const Store = require('../models/Store');
 const BaseService = require('./baseService');
 const { AppError } = require('../middleware/errorHandler');
-const { RolePermissions, canCreateRole } = require('../config/roles');
+const { RolePermissions } = require('../config/roles');
+const { canAssignRole: canCreateRole } = require('../middleware/rbac');
 
 class UserService extends BaseService {
   async getUsers(query, requestingUser) {

@@ -4,6 +4,9 @@
 const mongoose = require("mongoose");
 const Payment = require("../models/Payment");
 const Transaction = require("../models/Transaction");
+const Customer = require("../models/Customer");
+const CreditLedger = require("../models/CreditLedger");
+const accountingService = require("./accountingService");
 const BaseService = require("./baseService");
 const { AppError } = require("../middleware/errorHandler");
 
@@ -58,11 +61,13 @@ class PaymentService extends BaseService {
 
     const [payments, total] = await Promise.all([
       Payment.find(query)
+        .populate("storeId", "name code")
         .populate("processedBy", "firstName lastName")
-        .populate("transactionId", "transactionNumber")
+        .populate("transactionId", "transactionNumber totalAmount status")
         .sort({ processedAt: -1 })
         .skip(skip)
-        .limit(Number(limit)),
+        .limit(Number(limit))
+        .lean(),
 
       Payment.countDocuments(query),
     ]);
@@ -94,11 +99,15 @@ class PaymentService extends BaseService {
     }
 
     const totalAmount = transaction.totalAmount;
-    const change = amountPaid - totalAmount;
+    const isCredit = method === "CREDIT";
+    const paidVal = Number(amountPaid ?? (isCredit ? 0 : totalAmount));
+    const change = isCredit ? 0 : paidVal - totalAmount;
 
-    if (change < 0) {
+    if (!isCredit && change < 0) {
       throw new AppError("Insufficient payment amount", 400);
     }
+
+    const customerId = paymentData.customerId || transaction.customerId || null;
 
     const count = await Payment.countDocuments({
       storeId: transaction.storeId,
@@ -111,10 +120,10 @@ class PaymentService extends BaseService {
       storeId: transaction.storeId,
       paymentNumber,
       amount: totalAmount,
-      amountPaid,
+      amountPaid: paidVal,
       change,
       method,
-      status: "COMPLETED",
+      status: isCredit && paidVal < totalAmount ? "PENDING" : "COMPLETED",
       reference: reference || `PAY-${Date.now()}`,
       processedBy: userId,
       processedAt: new Date(),
@@ -134,13 +143,42 @@ class PaymentService extends BaseService {
     // Update transaction
     transaction.paymentMethod = method;
     transaction.paymentAmount = totalAmount;
-    transaction.amountPaid = amountPaid;
+    transaction.amountPaid = paidVal;
     transaction.changeAmount = change;
+    transaction.paidAmount = isCredit ? paidVal : totalAmount;
+    transaction.balanceDue = isCredit ? Math.max(0, totalAmount - paidVal) : 0;
+    transaction.isCreditSale = isCredit;
+    if (customerId) transaction.customerId = customerId;
     transaction.paymentTimestamp = new Date();
     transaction.financeAttendantId = userId;
-    transaction.paymentStatus = "PAID";
+    transaction.paymentStatus = isCredit && paidVal < totalAmount ? "PENDING" : "PAID";
     transaction.status = "PAID";
     await transaction.save();
+
+    if (customerId) {
+      const custUpdate = {
+        $inc: { totalSpent: totalAmount, orderCount: 1 },
+        $set: { lastPurchaseAt: new Date() },
+      };
+      if (isCredit && transaction.balanceDue > 0) {
+        custUpdate.$inc.currentBalance = transaction.balanceDue;
+        await CreditLedger.create({
+          businessId: transaction.businessId,
+          storeId: transaction.storeId,
+          customerId,
+          transactionId: transaction._id,
+          invoiceNumber: transaction.transactionNumber,
+          currency: transaction.currency || "NGN",
+          originalAmount: totalAmount,
+          amountPaid: paidVal,
+          balanceDue: transaction.balanceDue,
+          dueDate: paymentData.dueDate ? new Date(paymentData.dueDate) : new Date(Date.now() + 30 * 86400000),
+          status: paidVal > 0 ? "PARTIAL" : "OPEN",
+          issuedBy: userId,
+        }).catch(() => {});
+      }
+      await Customer.updateOne({ _id: customerId, businessId: transaction.businessId }, custUpdate).catch(() => {});
+    }
 
     await this.auditLog(
       userId,
@@ -158,6 +196,15 @@ class PaymentService extends BaseService {
         metadata: { ipAddress: ip, userAgent },
       },
     );
+
+    await accountingService.autoPostSalePayment({
+      businessId: transaction.businessId,
+      storeId: transaction.storeId,
+      transaction,
+      payment,
+      method,
+      userId,
+    }).catch(() => {});
 
     return { payment, transaction, change };
   }
@@ -215,21 +262,30 @@ class PaymentService extends BaseService {
   }
 
 // async function getPaymentStats(storeId, startDate, endDate) {
-  async getPaymentStats(storeId, startDate, endDate) {
+  async getPaymentStats(storeId, startDate, endDate, businessId = null) {
   try {
-    if (!storeId) {
-      throw new Error("storeId is required");
+    if (!storeId && !businessId) {
+      throw new Error("storeId or businessId is required");
     }
 
     // Ensure ObjectId
-    const objectStoreId =
-      storeId instanceof mongoose.Types.ObjectId
-        ? storeId
-        : new mongoose.Types.ObjectId(storeId);
+    const baseScope = {};
+    if (businessId) {
+      baseScope.businessId =
+        businessId instanceof mongoose.Types.ObjectId
+          ? businessId
+          : new mongoose.Types.ObjectId(businessId);
+    }
+    if (storeId && String(storeId).toLowerCase() !== "all") {
+      baseScope.storeId =
+        storeId instanceof mongoose.Types.ObjectId
+          ? storeId
+          : new mongoose.Types.ObjectId(storeId);
+    }
 
     // Build completed payments query
     const matchQuery = {
-      storeId: objectStoreId,
+      ...baseScope,
       status: "COMPLETED",
     };
 
@@ -304,7 +360,7 @@ class PaymentService extends BaseService {
       Payment.aggregate([
         {
           $match: {
-            storeId: objectStoreId,
+            ...baseScope,
             status: "REFUNDED",
           },
         },
@@ -334,8 +390,15 @@ class PaymentService extends BaseService {
       refundCount: 0,
     };
 
+    const totalAllCount = totalsData.totalCount + refundData.refundCount;
+
     return {
       byMethod,
+      totalRevenue: totalsData.totalAmount,
+      totalPayments: totalAllCount,
+      successfulPayments: totalsData.totalCount,
+      totalRefunded: refundData.totalRefunded,
+      refundCount: refundData.refundCount,
 
       totals: {
         totalAmount: totalsData.totalAmount,

@@ -51,7 +51,7 @@ const main = async () => {
     password: ADMIN_PASSWORD,
     firstName: ADMIN_FIRST_NAME,
     lastName: ADMIN_LAST_NAME,
-    role: 'SUPER_ADMIN',
+    role: 'PLATFORM_SUPER_ADMIN',
     permissions: [
       'platform:stats',
       'users:manage',
@@ -61,11 +61,14 @@ const main = async () => {
       'payments:view',
       'audit:view',
       'admins:manage',
+      'platform:settings',
+      'support:manage',
+      'notifications:manage',
     ],
     isActive: true,
   });
 
-  console.log(`✓ Created platform SUPER_ADMIN: ${admin.email} (_id: ${admin._id})`);
+  console.log(`✓ Created platform PLATFORM_SUPER_ADMIN: ${admin.email} (_id: ${admin._id})`);
   console.log('Store the password securely. It cannot be retrieved again.');
   console.log('Login at: https://admin.yourcompany.com/login');
 

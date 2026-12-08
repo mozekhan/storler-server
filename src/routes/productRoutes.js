@@ -4,6 +4,8 @@ const router = express.Router();
 const productController = require("../controllers/productController");
 const protect = require("../middleware/auth");
 const rbacMiddleware = require("../middleware/rbac");
+const { checkLimit } = require("../middleware/subscription");
+const { Permissions } = require("../config/roles");
 const storeContext = require('../middleware/storeContext');
 const tenantScope = require('../middleware/tenantScope');
 
@@ -40,25 +42,27 @@ router.get(
 
 router.post(
   "/",
-  rbacMiddleware(["inventory:adjust"]),
+  rbacMiddleware([Permissions.PRODUCT_CREATE]),
+  checkLimit("products"),
   productController.createProduct,
 );
 
 router.post(
   "/bulk",
-  rbacMiddleware(["inventory:adjust"]),
+  rbacMiddleware([Permissions.PRODUCT_CREATE]),
+  checkLimit("products"),
   productController.bulkCreateProducts,
 );
 
 router.put(
   "/:id",
-  rbacMiddleware(["inventory:adjust"]),
+  rbacMiddleware([Permissions.PRODUCT_UPDATE]),
   productController.updateProduct,
 );
 
 router.delete(
   "/:id",
-  rbacMiddleware(["inventory:adjust"]),
+  rbacMiddleware([Permissions.PRODUCT_DELETE]),
   productController.deleteProduct,
 );
 

@@ -44,14 +44,14 @@ exports.createStore = async (req, res) => {
  */
 exports.getStores = async (req, res) => {
   try {
-    const result = await StoreService.getStores(req.query, req.user);
+    const result = await StoreService.getStores(req.query, req.user, req.businessId);
 
     res.json({
       success: true,
       data: result
     });
   } catch (error) {
-    res.status(500).json({
+    res.status(error.statusCode || 500).json({
       success: false,
       message: error.message
     });

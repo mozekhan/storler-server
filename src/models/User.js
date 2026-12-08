@@ -33,6 +33,7 @@ const userSchema = new mongoose.Schema(
     role: {
       type: String,
       enum: [
+        "BUSINESS_OWNER",
         "SUPER_ADMIN",
         "ADMIN",
         "SALES_MANAGER",

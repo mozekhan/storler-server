@@ -130,7 +130,7 @@ class BaseService {
    * Check if user has access to a store
    */
   hasStoreAccess(user, storeId) {
-    if (user.role === 'SUPER_ADMIN') return true;
+    if (user.role === 'BUSINESS_OWNER' || user.role === 'SUPER_ADMIN') return true;
     return user.storeId?.toString() === storeId?.toString();
   }
 

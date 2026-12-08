@@ -18,7 +18,16 @@ exports.getReceipts = async (req, res) => {
       storeId 
     } = req.query;
 
-    const targetStoreId = req.user.role === "SUPER_ADMIN" ? storeId : req.activeStoreId;
+    const isAllStores = String(storeId || '').toLowerCase() === 'all';
+    const isOwnerOrAdmin =
+      req.user.role === "BUSINESS_OWNER" ||
+      req.user.role === "SUPER_ADMIN" ||
+      req.user.role === "ADMIN" ||
+      req.user.effectiveBusinessRole === "BUSINESS_OWNER";
+
+    const targetStoreId = isOwnerOrAdmin
+      ? (isAllStores ? undefined : (storeId || req.activeStoreId))
+      : req.activeStoreId;
     // req.user.storeId;
 
     const result = await ReceiptService.getReceipts({

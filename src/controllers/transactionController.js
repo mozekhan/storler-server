@@ -10,7 +10,13 @@ const TransactionService = require('../services/transactionService');
  */
 exports.getTransactions = async (req, res) => {
   try {
-    const result = await TransactionService.getTransactions(req.query, req.user);
+    const baseUser = req.user?.toObject ? req.user.toObject() : { ...req.user };
+    const ctxUser = {
+      ...baseUser,
+      businessId: req.businessId || baseUser.businessId,
+      activeStoreId: req.activeStoreId || null,
+    };
+    const result = await TransactionService.getTransactions(req.query, ctxUser);
     res.json({ success: true, data: result });
   } catch (error) {
     res.status(error.statusCode || 500).json({
@@ -77,8 +83,8 @@ exports.createTransactionWithItems = async (req, res) => {
     // Resolve store context: SUPER_ADMIN must pass storeId (or use header);
     // others are locked to their own store.
     const targetStoreId =
-      req.user.role === 'SUPER_ADMIN'
-        ? storeId || req.headers['x-store-id'] || req.user.currentStoreId
+      req.user.role === 'BUSINESS_OWNER' || req.user.role === 'SUPER_ADMIN'
+        ? storeId || req.activeStoreId || req.headers['x-store-id'] || req.user.currentStoreId
         : req.activeStoreId?._id || req.activeStoreId || req.user.storeId?._id || req.user.storeId;
         // : req.user.storeId?._id || req.user.storeId;
 

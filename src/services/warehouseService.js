@@ -3,6 +3,7 @@
 const Transaction = require('../models/Transaction');
 const Inventory = require('../models/Inventory');
 const Product = require('../models/Product');
+const StockMovement = require('../models/StockMovement');
 const BaseService = require('./baseService');
 const NotificationService = require('./notificationService');
 const { AppError } = require('../middleware/errorHandler');
@@ -12,95 +13,16 @@ class WarehouseService extends BaseService {
    * Release stock for a transaction
    */
   async releaseStock(transactionId, userId, releasedItems, ip, userAgent) {
-    const transaction = await Transaction.findById(transactionId)
-      .populate({
-        path: 'items',
-        populate: { path: 'productId', select: 'name sku unitPrice taxRate' }
-      });
-
-    if (!transaction) {
-      throw new AppError('Transaction not found', 404);
-    }
-
-    // Check if transaction is ready for release
-    // Should be PAID or PAYMENT_QR status
-    if (!['PAID', 'PAYMENT_QR'].includes(transaction.status)) {
-      throw new AppError(`Transaction not ready for release. Current status: ${transaction.status}`, 400);
-    }
-
-    // Validate and process each item release
-    const releaseResults = [];
-    const releaseErrors = [];
-
-    for (const release of releasedItems) {
-      try {
-        const result = await this._processItemRelease(
-          release.productId,
-          release.quantity,
-          transaction.storeId,
-          userId
-        );
-        releaseResults.push(result);
-      } catch (error) {
-        releaseErrors.push({
-          productId: release.productId,
-          quantity: release.quantity,
-          error: error.message
-        });
-      }
-    }
-
-    // Generate invoice number
-    const invoiceNumber = `INV-${new Date().getFullYear()}-${String(Math.floor(Math.random() * 1000000)).padStart(6, '0')}`;
-
-    // Update transaction
-    transaction.warehouseStaffId = userId;
-    transaction.releaseTimestamp = new Date();
-    transaction.warehouseStatus = releaseResults.length > 0 ? 'RELEASED' : 'PENDING';
-    transaction.status = releaseResults.length > 0 ? 'RELEASED' : 'RELEASE_QR';
-    transaction.finalInvoiceNumber = invoiceNumber;
-    transaction.itemsReleased = releaseResults.map(r => ({
-      productId: r.productId,
-      quantityReleased: r.quantity,
-      releasedBy: userId,
-      inventoryId: r.inventoryId
-    }));
-    await transaction.save();
-
-    // Log audit
-    await this.auditLog(
+    // Delegate to TransactionService.releaseStock so partial releases, remaining quantities,
+    // release receipts, and inventory deductions stay 100% consistent across all endpoints.
+    const TransactionService = require('./transactionService');
+    return TransactionService.releaseStock(
+      transactionId,
       userId,
-      'WAREHOUSE_STAFF',
-      'UPDATE',
-      'Transaction',
-      transaction._id,
-      transaction.storeId,
-      {
-        after: {
-          warehouseStatus: 'RELEASED',
-          status: 'RELEASED',
-          invoiceNumber,
-          itemsReleased: transaction.itemsReleased
-        },
-        metadata: {
-          ipAddress: ip,
-          userAgent,
-          releasedItems,
-          releaseErrors
-        }
-      },
-      'INFO'
+      releasedItems,
+      ip,
+      userAgent,
     );
-
-    // Send notification
-    await NotificationService.sendTransactionNotification(transaction, 'released');
-
-    return {
-      transaction,
-      invoiceNumber,
-      releaseResults,
-      releaseErrors
-    };
   }
 
   /**
@@ -127,7 +49,26 @@ class WarehouseService extends BaseService {
     const beforeQuantity = inventory.quantity;
     inventory.quantity -= quantity;
     inventory.reservedQuantity = Math.max(0, (inventory.reservedQuantity || 0) - quantity);
+    inventory.lastSoldAt = new Date();
     await inventory.save();
+
+    const product = await Product.findById(productId);
+    const unitCost = inventory.averageCost || product?.costPrice || 0;
+    await StockMovement.create({
+      businessId: inventory.businessId,
+      storeId,
+      productId,
+      inventoryId: inventory._id,
+      type: 'SALE_RELEASE',
+      quantityDelta: -quantity,
+      beforeQuantity,
+      afterQuantity: inventory.quantity,
+      unitCost,
+      totalCost: -(unitCost * quantity),
+      referenceType: 'Transaction',
+      reason: 'Warehouse release',
+      performedBy: userId,
+    }).catch(() => {});
 
     // Log inventory movement
     await this.auditLog(
@@ -150,11 +91,8 @@ class WarehouseService extends BaseService {
     );
 
     // Check low stock
-    if (inventory.quantity <= inventory.reorderPoint) {
-      const product = await Product.findById(productId);
-      if (product) {
-        await NotificationService.sendLowStockNotification(product, inventory);
-      }
+    if (inventory.quantity <= inventory.reorderPoint && product) {
+      await NotificationService.sendLowStockNotification(product, inventory);
     }
 
     return {
@@ -214,10 +152,10 @@ class WarehouseService extends BaseService {
       if (businessId) storeFilter.businessId = businessId;
       if (storeId) storeFilter.storeId = storeId;
       
-      // Get pending releases - check for multiple possible statuses
+      // Get pending releases - check for multiple possible statuses including partial releases
       const pendingReleases = await Transaction.countDocuments({
         ...storeFilter,
-        status: { $in: ['PAID', 'PAYMENT_QR'] },
+        status: { $in: ['PAID', 'PAYMENT_QR', 'PARTIALLY_RELEASED'] },
         warehouseStatus: { $ne: 'RELEASED' }
       });
 
@@ -227,20 +165,34 @@ class WarehouseService extends BaseService {
         isActive: true
       });
 
-      // Get total inventory value - FIXED
+      // Get total inventory value (joined with Product unitPrice and costPrice)
       const inventoryAggregation = await Inventory.aggregate([
         { $match: storeFilter },
+        {
+          $lookup: {
+            from: 'products',
+            localField: 'productId',
+            foreignField: '_id',
+            as: 'product',
+          },
+        },
+        { $unwind: { path: '$product', preserveNullAndEmptyArrays: true } },
         {
           $group: {
             _id: null,
             totalStock: { $sum: '$quantity' },
             totalValue: {
               $sum: {
-                $multiply: ['$quantity', { $ifNull: ['$unitPrice', 0] }]
-              }
-            }
-          }
-        }
+                $multiply: ['$quantity', { $ifNull: ['$product.unitPrice', 0] }],
+              },
+            },
+            totalCostValue: {
+              $sum: {
+                $multiply: ['$quantity', { $ifNull: ['$product.costPrice', 0] }],
+              },
+            },
+          },
+        },
       ]);
 
       // Get total inventory from direct count
@@ -261,7 +213,7 @@ class WarehouseService extends BaseService {
       // Get recent transactions
       const recentTransactions = await Transaction.find({
         ...storeFilter,
-        status: { $in: ['RELEASED', 'COMPLETED', 'PAYMENT_QR'] }
+        status: { $in: ['RELEASED', 'COMPLETED', 'PAYMENT_QR', 'PARTIALLY_RELEASED'] }
       })
         .sort({ updatedAt: -1 })
         .limit(10)
@@ -273,7 +225,7 @@ class WarehouseService extends BaseService {
       // Get release queue details
       const releaseQueue = await Transaction.find({
         ...storeFilter,
-        status: { $in: ['PAID', 'PAYMENT_QR'] },
+        status: { $in: ['PAID', 'PAYMENT_QR', 'PARTIALLY_RELEASED'] },
         warehouseStatus: { $ne: 'RELEASED' }
       })
         .populate({
@@ -412,7 +364,7 @@ class WarehouseService extends BaseService {
       filter.status = status;
     } else {
       filter.status = {
-        $in: ['PAID', 'PAYMENT_QR', 'RELEASED', 'RELEASE_QR', 'COMPLETED']
+        $in: ['PAID', 'PAYMENT_QR', 'PARTIALLY_RELEASED', 'RELEASED', 'RELEASE_QR', 'COMPLETED']
       };
     }
 
@@ -570,8 +522,15 @@ class WarehouseService extends BaseService {
    */
   async getReleaseQueue(storeId, limit = 20, businessId = null) {
     const filter = {
-      status: { $in: ['PAID', 'PAYMENT_QR'] },
-      warehouseStatus: { $ne: 'RELEASED' }
+      $or: [
+        {
+          status: { $in: ['PAID', 'PAYMENT_QR'] },
+          warehouseStatus: { $ne: 'RELEASED' },
+        },
+        {
+          status: 'PARTIALLY_RELEASED',
+        },
+      ],
     };
 
     if (businessId) {
@@ -588,11 +547,11 @@ class WarehouseService extends BaseService {
       })
       .populate('salesAttendantId', 'firstName lastName email')
       .populate('financeAttendantId', 'firstName lastName email')
-      .sort({ createdAt: 1 })
+      .sort({ updatedAt: -1, createdAt: 1 })
       .limit(limit)
       .lean();
 
-    // Get inventory availability for each item
+    // Get inventory availability & remaining release quantities for each item
     const transactionsWithInventory = await Promise.all(
       transactions.map(async (transaction) => {
         const itemsWithStock = await Promise.all(
@@ -603,18 +562,34 @@ class WarehouseService extends BaseService {
               storeId: transaction.storeId
             }).lean();
 
+            const orderedQty = Number(item.quantity || 0);
+            const releasedQty = Number(item.releasedQuantity || 0);
+            const remainingQty = Math.max(0, orderedQty - releasedQty);
+
             return {
               ...item,
+              releasedQuantity: releasedQty,
+              remainingQuantity: remainingQty,
               inventoryAvailable: inventory?.quantity || 0,
               inventoryReserved: inventory?.reservedQuantity || 0,
-              hasStock: (inventory?.quantity || 0) > 0
+              hasStock: remainingQty === 0 || (inventory?.quantity || 0) > 0
             };
           })
         );
 
+        const totalPurchasedQty = itemsWithStock.reduce((s, i) => s + Number(i.quantity || 0), 0);
+        const totalReleasedQty = itemsWithStock.reduce((s, i) => s + Number(i.releasedQuantity || 0), 0);
+        const remainingTotalQty = Math.max(0, totalPurchasedQty - totalReleasedQty);
+
         return {
           ...transaction,
           items: itemsWithStock,
+          totalPurchasedQty,
+          totalReleasedQty,
+          remainingTotalQty,
+          isPartialRelease:
+            transaction.status === 'PARTIALLY_RELEASED' ||
+            (totalReleasedQty > 0 && remainingTotalQty > 0),
           allItemsAvailable: itemsWithStock.every(item => item.hasStock)
         };
       })

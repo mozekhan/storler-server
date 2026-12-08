@@ -45,5 +45,10 @@ router.post(
   rateLimiters.sensitive,
   inventoryController.bulkAdjustStock,
 );
+router.patch(
+  "/:id/location",
+  rbacMiddleware(["inventory:adjust", "inventory:release"]),
+  inventoryController.updateLocation,
+);
 
 module.exports = router;

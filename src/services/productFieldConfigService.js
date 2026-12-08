@@ -10,11 +10,32 @@ const ALLOWED_TYPES = new Set([
   'image', 'file', 'barcode', 'sku', 'url',
 ]);
 
+const DEFAULT_PRODUCT_FIELDS = [
+  { key: 'sku', label: 'SKU', type: 'sku', required: true, visible: true, order: 0, isSystem: true },
+  { key: 'name', label: 'Product Name', type: 'text', required: true, visible: true, order: 1, isSystem: true },
+  { key: 'category', label: 'Category', type: 'text', required: true, visible: true, order: 2, isSystem: true },
+  { key: 'description', label: 'Description', type: 'longtext', required: false, visible: true, order: 3, isSystem: true },
+];
+
+const DEFAULT_PRICING_FIELDS = [
+  { key: 'unitPrice', label: 'Unit Price', type: 'currency', required: true, visible: true, order: 0, isSystem: true, description: 'Selling price per unit' },
+  { key: 'costPrice', label: 'Cost Price', type: 'currency', required: false, visible: true, order: 1, isSystem: true, description: 'Purchase cost per unit' },
+  { key: 'taxRate', label: 'Tax Rate (%)', type: 'decimal', required: false, visible: true, order: 2, isSystem: true, description: 'Optional tax percentage' },
+];
+
 class ProductFieldConfigService extends BaseService {
   async getConfig(businessId, entity = 'product') {
     let config = await ProductFieldConfig.findOne({ businessId, entity });
     if (!config) {
-      throw new AppError(`No field configuration found for ${entity}`, 404);
+      if (entity !== 'product' && entity !== 'pricing') {
+        throw new AppError(`No field configuration found for ${entity}`, 404);
+      }
+      const defaultFields = entity === 'pricing' ? DEFAULT_PRICING_FIELDS : DEFAULT_PRODUCT_FIELDS;
+      config = await ProductFieldConfig.findOneAndUpdate(
+        { businessId, entity },
+        { $setOnInsert: { businessId, entity, fields: defaultFields, version: 1 } },
+        { upsert: true, new: true },
+      );
     }
     return config;
   }
@@ -155,34 +176,72 @@ class ProductFieldConfigService extends BaseService {
 
     // Validate custom product fields
     for (const field of productConfig.fields) {
-      const value = payload.customFields?.[field.key];
-      if (field.required && (value === undefined || value === null || value === '')) {
+      if (field.visible === false) continue;
+      let value =
+        payload.customFields?.[field.key] !== undefined
+          ? payload.customFields[field.key]
+          : field.isSystem
+            ? payload[field.key]
+            : undefined;
+
+      const isEmpty = value === undefined || value === null || value === '';
+      if (field.required && isEmpty) {
         errors.push(`Field "${field.label}" is required`);
         continue;
       }
-      if (value === undefined) continue;
+      if (isEmpty) continue;
+
+      // Coerce stringified numeric/boolean inputs from forms
+      if (['number', 'decimal', 'currency'].includes(field.type) && typeof value === 'string') {
+        const parsed = Number(value.trim());
+        if (!Number.isNaN(parsed)) value = parsed;
+      } else if (['boolean', 'checkbox'].includes(field.type) && typeof value === 'string') {
+        if (value === 'true') value = true;
+        if (value === 'false') value = false;
+      }
+
       const err = this._validateFieldValue(field, value);
       if (err) {
         errors.push(err);
         continue;
       }
-      customFields[field.key] = value;
+      if (!field.isSystem || payload.customFields?.[field.key] !== undefined) {
+        customFields[field.key] = value;
+      }
     }
 
     // Validate pricing fields
     for (const field of pricingConfig.fields) {
-      const value = payload.customPricing?.[field.key];
-      if (field.required && (value === undefined || value === null)) {
+      if (field.visible === false) continue;
+      let value =
+        payload.customPricing?.[field.key] !== undefined
+          ? payload.customPricing[field.key]
+          : field.isSystem
+            ? payload[field.key]
+            : undefined;
+
+      const isEmpty = value === undefined || value === null || value === '';
+      if (field.required && isEmpty) {
         errors.push(`Pricing field "${field.label}" is required`);
         continue;
       }
-      if (value === undefined) continue;
+      if (isEmpty) continue;
+
+      if (['number', 'decimal', 'currency'].includes(field.type) && typeof value === 'string') {
+        const parsed = Number(value.trim());
+        if (!Number.isNaN(parsed)) value = parsed;
+      }
+
       const err = this._validateFieldValue(field, value);
       if (err) {
         errors.push(err);
         continue;
       }
-      customPricing[field.key] = Number(value);
+      if (!field.isSystem || payload.customPricing?.[field.key] !== undefined) {
+        customPricing[field.key] = ['number', 'decimal', 'currency'].includes(field.type)
+          ? Number(value)
+          : value;
+      }
     }
 
     return {

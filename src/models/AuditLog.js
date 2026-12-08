@@ -46,6 +46,23 @@ const auditLogSchema = new mongoose.Schema({
       "Inventory",
       "Store",
       "Report",
+      "Business",
+      "BusinessMembership",
+      "Expense",
+      "Receipt",
+      "Plan",
+      "Subscription",
+      "Customer",
+      "Supplier",
+      "PurchaseOrder",
+      "Return",
+      "FinancialAccount",
+      "JournalEntry",
+      "FinancialPeriod",
+      "BusinessBudget",
+      "ReportDefinition",
+      "ReportSchedule",
+      "ReportExport",
     ],
     required: true,
   },
@@ -103,5 +120,9 @@ auditLogSchema.index({ timestamp: -1 });
 auditLogSchema.index({ actorId: 1, timestamp: -1 });
 auditLogSchema.index({ resourceId: 1, resourceType: 1 });
 auditLogSchema.index({ businessId: 1, timestamp: -1 });
+auditLogSchema.index({ businessId: 1, resourceType: 1, timestamp: -1 });
+auditLogSchema.index({ businessId: 1, action: 1, timestamp: -1 });
+auditLogSchema.index({ businessId: 1, storeId: 1, timestamp: -1 });
+auditLogSchema.index({ businessId: 1, severity: 1, timestamp: -1 });
 
 module.exports = mongoose.model("AuditLog", auditLogSchema);
