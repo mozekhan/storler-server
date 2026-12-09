@@ -731,6 +731,49 @@ class TransactionService extends BaseService {
     transaction.receiptData = receiptData;
     await transaction.save();
 
+    // When fully released, patch ALL existing receipts for this transaction to RELEASED/COMPLETED
+    // with 0 remaining items so re-viewing or re-printing any earlier receipt never shows stale partial counts.
+    if (isFullyReleased) {
+      const Receipt = require("../models/Receipt");
+      const existingReceipts = await Receipt.find({ transactionId: transaction._id });
+      const completedSummary = {
+        warehouseStatus: "RELEASED",
+        isPartialRelease: false,
+        releaseCount: releaseBatch,
+        totalPurchasedQty,
+        totalReleasedQty: totalPurchasedQty,
+        remainingTotalQty: 0,
+        remainingTotalValue: 0,
+      };
+      for (const rDoc of existingReceipts) {
+        const rd = rDoc.receiptData && typeof rDoc.receiptData === "object" ? { ...rDoc.receiptData } : {};
+        rd.transaction = {
+          ...(rd.transaction || {}),
+          status: "COMPLETED",
+          invoiceNumber: invoiceNumber || rd.transaction?.invoiceNumber || "",
+          releaseTimestamp: transaction.releaseTimestamp,
+        };
+        rd.releaseSummary = completedSummary;
+        rd.remainingItems = [];
+        if (Array.isArray(rd.items)) {
+          rd.items = rd.items.map((it) => {
+            const qty = Math.max(0, Number(it?.quantity ?? it?.purchasedQuantity ?? 0));
+            return {
+              ...it,
+              quantity: qty,
+              purchasedQuantity: qty,
+              releasedQuantity: qty,
+              remainingQuantity: 0,
+              isReleased: true,
+            };
+          });
+        }
+        rDoc.receiptData = rd;
+        rDoc.markModified("receiptData");
+        await rDoc.save().catch(() => {});
+      }
+    }
+
     await this.auditLog(
       userId,
       "WAREHOUSE_STAFF",

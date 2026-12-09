@@ -20,6 +20,11 @@ router.get(
   warehouseController.getWarehouseStats,
 );
 router.get(
+  "/release-queue",
+  rbacMiddleware(["inventory:read", "inventory:release"]),
+  warehouseController.getReleaseQueue,
+);
+router.get(
   "/transactions",
   rbacMiddleware(["inventory:read"]),
   warehouseController.getWarehouseTransactions,

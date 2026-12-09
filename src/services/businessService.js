@@ -237,12 +237,14 @@ class BusinessService extends BaseService {
    * Get a single business by ID — access-controlled.
    */
   async getBusinessById(businessId, userId, userRole) {
-    const business = await Business.findById(businessId).lean();
+    const business = await Business.findById(businessId)
+      .populate('ownerId', 'firstName lastName email phone')
+      .lean();
     if (!business) {
       throw new AppError('Business not found', 404);
     }
 
-    if (userRole !== 'SUPER_ADMIN') {
+    if (!['SUPER_ADMIN', 'BUSINESS_OWNER'].includes(userRole)) {
       const membership = await BusinessMembership.findOne({
         businessId,
         userId,
@@ -253,7 +255,28 @@ class BusinessService extends BaseService {
       }
     }
 
-    return business;
+    const Store = require('../models/Store');
+    const Product = require('../models/Product');
+    const [stores, productCount, staffCount, subscription] = await Promise.all([
+      Store.find({ businessId }).select('name code isActive phone email address').lean(),
+      Product.countDocuments({ businessId, isActive: { $ne: false } }),
+      BusinessMembership.countDocuments({ businessId, status: 'ACTIVE' }),
+      Subscription.findOne({ businessId })
+        .sort({ currentPeriodEnd: -1, createdAt: -1 })
+        .select('planCode status currentPeriodStart currentPeriodEnd gracePeriodEnd')
+        .lean(),
+    ]);
+
+    return {
+      ...business,
+      stores,
+      subscription: subscription || null,
+      metrics: {
+        storeCount: stores.length,
+        productCount,
+        staffCount,
+      },
+    };
   }
 
   /**
@@ -278,7 +301,23 @@ class BusinessService extends BaseService {
       );
     }
 
-    const allowed = ['name', 'category', 'currency', 'timezone', 'logoUrl', 'settings'];
+    const allowed = [
+      'name',
+      'tradingName',
+      'slogan',
+      'category',
+      'currency',
+      'country',
+      'timezone',
+      'logoUrl',
+      'phone',
+      'email',
+      'website',
+      'address',
+      'registrationNumber',
+      'taxId',
+      'brandColor',
+    ];
     const before = business.toObject();
 
     for (const field of allowed) {
@@ -286,6 +325,23 @@ class BusinessService extends BaseService {
         business[field] = updateData[field];
       }
     }
+
+    if (updateData.settings && typeof updateData.settings === 'object') {
+      business.settings = {
+        ...(business.settings?.toObject ? business.settings.toObject() : business.settings || {}),
+        ...updateData.settings,
+      };
+    }
+
+    // Keep documentBranding synced so Catalogues, Quotations & Receipts stay consistent
+    business.documentBranding = {
+      ...(business.documentBranding?.toObject ? business.documentBranding.toObject() : business.documentBranding || {}),
+      ...(updateData.documentBranding || {}),
+      ...(updateData.tradingName !== undefined ? { tradingName: updateData.tradingName } : {}),
+      ...(updateData.slogan !== undefined ? { slogan: updateData.slogan } : {}),
+      ...(updateData.taxId !== undefined ? { taxId: updateData.taxId } : {}),
+      ...(updateData.category !== undefined ? { industry: updateData.category } : {}),
+    };
 
     await business.save();
 
