@@ -265,6 +265,29 @@ class SubscriptionService {
    * Reads from UsageCounter for the current period, or counts live as a fallback.
    */
   async getUsage(businessId, limitKey) {
+    // Entity-count limits must always be computed live so stale monthly caches cannot bypass plan caps
+    if (limitKey === 'staff') {
+      const BusinessMembership = require('../models/BusinessMembership');
+      return BusinessMembership.countDocuments({ businessId, status: 'ACTIVE' });
+    }
+    if (limitKey === 'stores') {
+      const Store = require('../models/Store');
+      return Store.countDocuments({ businessId, isActive: { $ne: false } });
+    }
+    if (limitKey === 'products') {
+      const Product = require('../models/Product');
+      return Product.countDocuments({ businessId, isActive: { $ne: false } });
+    }
+    if (limitKey === 'customers') {
+      const Customer = require('../models/Customer');
+      return Customer.countDocuments({ businessId, isActive: { $ne: false } });
+    }
+    if (limitKey === 'categories') {
+      const Product = require('../models/Product');
+      const cats = await Product.distinct('category', { businessId, category: { $nin: [null, ''] } });
+      return cats.length;
+    }
+
     const now = new Date();
     const periodStart = new Date(now.getFullYear(), now.getMonth(), 1);
     const periodEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1);
@@ -296,8 +319,8 @@ class SubscriptionService {
     const map = {
       products: require('../models/Product'),
       stores: require('../models/Store'),
-      staff: require('../models/User'),
-      warehouses: require('../models/Inventory'),
+      staff: require('../models/BusinessMembership'),
+      warehouses: require('../models/Store'),
       businesses: require('../models/Business'),
       categories: require('../models/Product'),
       customers: require('../models/Customer'),

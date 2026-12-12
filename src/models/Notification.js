@@ -4,23 +4,102 @@ const notificationSchema = new mongoose.Schema({
   businessId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: "Business",
-    required: true,
+    default: null,
     index: true,
   },
   userId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: "User",
-    required: true,
+    default: null,
+  },
+  recipientAdminId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: "PlatformAdmin",
+    default: null,
+    index: true,
+  },
+  recipientEmail: {
+    type: String,
+    trim: true,
+    lowercase: true,
+    default: null,
   },
   storeId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: "Store",
-    required: true,
+    default: null,
   },
   type: {
     type: String,
-    enum: ["TRANSACTION", "INVENTORY", "PAYMENT", "SYSTEM", "REPORT", "PRODUCT_STUDIO", "DOCUMENT"],
+    enum: [
+      "TRANSACTION",
+      "INVENTORY",
+      "PAYMENT",
+      "SYSTEM",
+      "REPORT",
+      "PRODUCT_STUDIO",
+      "DOCUMENT",
+      "SECURITY",
+      "BILLING",
+      "ONBOARDING",
+      "STAFF",
+      "ANNOUNCEMENT",
+      "MARKETING",
+      "APPROVAL",
+    ],
+    default: "SYSTEM",
     required: true,
+  },
+  category: {
+    type: String,
+    enum: [
+      "ONBOARDING",
+      "OPERATIONS",
+      "SECURITY",
+      "BILLING",
+      "STAFF",
+      "PLATFORM",
+      "MARKETING",
+      "SYSTEM_ALERT",
+    ],
+    default: "OPERATIONS",
+    index: true,
+  },
+  eventType: {
+    type: String,
+    default: null,
+    index: true,
+  },
+  channels: {
+    type: [String],
+    default: ["IN_APP"],
+  },
+  actionUrl: {
+    type: String,
+    default: null,
+  },
+  campaignId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: "NotificationCampaign",
+    default: null,
+    index: true,
+  },
+  requiresAcknowledgement: {
+    type: Boolean,
+    default: false,
+  },
+  acknowledgedAt: {
+    type: Date,
+    default: null,
+  },
+  dedupeKey: {
+    type: String,
+    default: null,
+    index: true,
+  },
+  metadata: {
+    type: mongoose.Schema.Types.Mixed,
+    default: {},
   },
   title: {
     type: String,
@@ -72,5 +151,7 @@ notificationSchema.index({ businessId: 1, userId: 1, read: 1 });
 notificationSchema.index({ businessId: 1, createdAt: -1 });
 notificationSchema.index({ businessId: 1, read: 1, createdAt: -1 });
 notificationSchema.index({ businessId: 1, storeId: 1, read: 1, createdAt: -1 });
+notificationSchema.index({ recipientAdminId: 1, read: 1, createdAt: -1 });
+notificationSchema.index({ campaignId: 1, acknowledgedAt: 1 });
 
 module.exports = mongoose.model("Notification", notificationSchema);

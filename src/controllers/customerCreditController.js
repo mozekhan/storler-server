@@ -21,7 +21,13 @@ exports.listCustomers = async (req, res) => {
     }
     const skip = (Number(page) - 1) * Number(limit);
     const [customers, total] = await Promise.all([
-      Customer.find(filter).sort({ updatedAt: -1 }).skip(skip).limit(Number(limit)).lean(),
+      Customer.find(filter)
+        .populate('customerGroupId', 'name code defaultPriceListId defaultDiscountPercent')
+        .populate('assignedPriceListId', 'name code currency')
+        .sort({ updatedAt: -1 })
+        .skip(skip)
+        .limit(Number(limit))
+        .lean(),
       Customer.countDocuments(filter),
     ]);
     res.json({
@@ -41,9 +47,34 @@ exports.listCustomers = async (req, res) => {
   }
 };
 
+exports.getCustomerById = async (req, res) => {
+  try {
+    const customer = await Customer.findOne({ _id: req.params.id, businessId: req.businessId })
+      .populate('customerGroupId', 'name code defaultPriceListId defaultDiscountPercent')
+      .populate('assignedPriceListId', 'name code currency')
+      .lean();
+    if (!customer) return res.status(404).json({ success: false, message: 'Customer not found' });
+    res.json({ success: true, data: customer });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
 exports.createCustomer = async (req, res) => {
   try {
-    const { name, phone, email, location, customerGroup, creditLimit, storeId, notes } = req.body;
+    const {
+      name,
+      phone,
+      email,
+      location,
+      customerGroup,
+      customerGroupId,
+      assignedPriceListId,
+      defaultDiscountPercent,
+      creditLimit,
+      storeId,
+      notes,
+    } = req.body;
     if (!name) return res.status(400).json({ success: false, message: 'Customer name is required' });
     const customer = await Customer.create({
       businessId: req.businessId,
@@ -53,6 +84,9 @@ exports.createCustomer = async (req, res) => {
       email,
       location,
       customerGroup: customerGroup || 'RETAIL',
+      customerGroupId: customerGroupId || null,
+      assignedPriceListId: assignedPriceListId || null,
+      defaultDiscountPercent: Number(defaultDiscountPercent || 0),
       creditLimit: Number(creditLimit || 0),
       notes,
       createdBy: req.user._id,
@@ -77,7 +111,19 @@ exports.updateCustomer = async (req, res) => {
   try {
     const customer = await Customer.findOne({ _id: req.params.id, businessId: req.businessId });
     if (!customer) return res.status(404).json({ success: false, message: 'Customer not found' });
-    const allowed = ['name', 'phone', 'email', 'location', 'customerGroup', 'creditLimit', 'notes', 'isActive'];
+    const allowed = [
+      'name',
+      'phone',
+      'email',
+      'location',
+      'customerGroup',
+      'customerGroupId',
+      'assignedPriceListId',
+      'defaultDiscountPercent',
+      'creditLimit',
+      'notes',
+      'isActive',
+    ];
     for (const k of allowed) {
       if (req.body[k] !== undefined) customer[k] = req.body[k];
     }

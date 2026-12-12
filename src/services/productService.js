@@ -313,25 +313,51 @@ async createProduct(productData, userId, userStoreId, ip, userAgent) {
     ]);
     products = foundProducts;
 
-    // Get inventory for the page rows only (O(1) Map lookup)
+    // Get inventory + pricing units for the page rows only (batched, O(1) Map lookup)
     const productIds = products.map((p) => p._id);
     const inventoryByProduct = new Map();
+    const pricingByProduct = new Map();
     if (productIds.length > 0) {
       const inventoryQuery = { productId: { $in: productIds } };
       if (filter.storeId) inventoryQuery.storeId = filter.storeId;
       else if (user.storeId) inventoryQuery.storeId = user.storeId;
-      const inventoryData = await Inventory.find(inventoryQuery).lean();
+      const ProductPricing = require("../models/ProductPricing");
+      const targetStoreId = filter.storeId || user.storeId || null;
+      const [inventoryData, pricingDocs] = await Promise.all([
+        Inventory.find(inventoryQuery).lean(),
+        ProductPricing.find({
+          productId: { $in: productIds },
+          isActive: true,
+          $or: [{ storeId: null }, ...(targetStoreId ? [{ storeId: targetStoreId }] : [])],
+        })
+          .select("productId storeId pricingMode baseUnit sellingUnits minSellingPrice")
+          .lean()
+          .catch(() => []),
+      ]);
       for (const inv of inventoryData) {
         inventoryByProduct.set(String(inv.productId), inv);
+      }
+      for (const pp of pricingDocs || []) {
+        const pid = String(pp.productId);
+        // Prefer store-specific profile over business-wide profile
+        if (!pricingByProduct.has(pid) || pp.storeId) {
+          pricingByProduct.set(pid, pp);
+        }
       }
     }
 
     const productsWithInventory = products.map((product) => {
       const inventory = inventoryByProduct.get(String(product._id));
+      const pp = pricingByProduct.get(String(product._id));
       return {
         ...product,
         stockQuantity: inventory?.quantity ?? 0,
         inventory: inventory || { quantity: 0, reservedQuantity: 0 },
+        pricingMode: pp?.pricingMode || "INHERIT",
+        baseUnit: pp?.baseUnit || null,
+        sellingUnits: Array.isArray(pp?.sellingUnits)
+          ? pp.sellingUnits.filter((u) => u && u.isActive !== false)
+          : [],
       };
     });
 
@@ -358,14 +384,30 @@ async getProductById(productId, user) {
     throw new AppError("Product not found", 404);
   }
 
-  // ✅ FIX: Super Admin bypasses store validation
-  if (user.role === "SUPER_ADMIN") {
-    // Super admin can access any product
+  // Enforce strict tenant businessId isolation
+  const userBusinessId = (
+    user.businessId?._id ||
+    user.businessId ||
+    user.currentBusinessId?._id ||
+    user.currentBusinessId
+  )?.toString();
+  if (userBusinessId && product.businessId && product.businessId.toString() !== userBusinessId) {
+    throw new AppError("Access denied to this product", 403);
+  }
+
+  const isMultiStoreAdmin =
+    user.role === "BUSINESS_OWNER" ||
+    user.role === "SUPER_ADMIN" ||
+    user.role === "ADMIN" ||
+    user.effectiveBusinessRole === "OWNER" ||
+    user.effectiveBusinessRole === "ADMIN";
+
+  if (isMultiStoreAdmin) {
     const inventory = await Inventory.findOne({
       productId: product._id,
-      storeId: product.storeId._id || product.storeId,
+      storeId: product.storeId?._id || product.storeId,
     });
-    const movements = await this._getProductMovements(productId, product.storeId._id || product.storeId);
+    const movements = await this._getProductMovements(productId, product.storeId?._id || product.storeId);
     return {
       ...product.toObject(),
       inventory: inventory || { quantity: 0, reservedQuantity: 0 },
@@ -399,8 +441,23 @@ async getProductById(productId, user) {
    * Get user's accessible stores for product creation
    */
   async getUserStores(user) {
-    if (user.role === "SUPER_ADMIN") {
-      return await Store.find({ isActive: true })
+    const userBusinessId = (
+      user.businessId?._id ||
+      user.businessId ||
+      user.currentBusinessId?._id ||
+      user.currentBusinessId
+    )?.toString();
+    const isMultiStoreAdmin =
+      user.role === "BUSINESS_OWNER" ||
+      user.role === "SUPER_ADMIN" ||
+      user.role === "ADMIN" ||
+      user.effectiveBusinessRole === "OWNER" ||
+      user.effectiveBusinessRole === "ADMIN";
+
+    if (isMultiStoreAdmin) {
+      const filter = { isActive: true };
+      if (userBusinessId) filter.businessId = userBusinessId;
+      return await Store.find(filter)
         .select("_id name code")
         .sort({ name: 1 });
     }
@@ -425,10 +482,28 @@ async getProductById(productId, user) {
       throw new AppError("Product not found", 404);
     }
 
-    // Check access
+    // Check tenant & store access (safely unwrap populated ObjectIds)
+    const userBusinessId = (
+      user.businessId?._id ||
+      user.businessId ||
+      user.currentBusinessId?._id ||
+      user.currentBusinessId
+    )?.toString();
+    if (userBusinessId && product.businessId && product.businessId.toString() !== userBusinessId) {
+      throw new AppError("Access denied", 403);
+    }
+    const isMultiStoreAdmin =
+      user.role === "BUSINESS_OWNER" ||
+      user.role === "SUPER_ADMIN" ||
+      user.role === "ADMIN" ||
+      user.effectiveBusinessRole === "OWNER" ||
+      user.effectiveBusinessRole === "ADMIN";
+    const userStoreIdStr = (user.storeId?._id || user.storeId)?.toString();
     if (
-      user.role !== "SUPER_ADMIN" &&
-      product.storeId.toString() !== user.storeId?.toString()
+      !isMultiStoreAdmin &&
+      product.storeId &&
+      userStoreIdStr &&
+      product.storeId.toString() !== userStoreIdStr
     ) {
       throw new AppError("Access denied", 403);
     }
@@ -455,6 +530,9 @@ async getProductById(productId, user) {
       "enhancedImageUrl",
       "activeImageVersion",
       "enhancementStyle",
+      "customFields",
+      "customPricing",
+      "variants",
     ];
 
     allowedUpdates.forEach((field) => {
@@ -538,10 +616,28 @@ async getProductById(productId, user) {
       throw new AppError("Product not found", 404);
     }
 
-    // Check access
+    // Check tenant & store access (safely unwrap populated ObjectIds)
+    const userBusinessId = (
+      user.businessId?._id ||
+      user.businessId ||
+      user.currentBusinessId?._id ||
+      user.currentBusinessId
+    )?.toString();
+    if (userBusinessId && product.businessId && product.businessId.toString() !== userBusinessId) {
+      throw new AppError("Access denied", 403);
+    }
+    const isMultiStoreAdmin =
+      user.role === "BUSINESS_OWNER" ||
+      user.role === "SUPER_ADMIN" ||
+      user.role === "ADMIN" ||
+      user.effectiveBusinessRole === "OWNER" ||
+      user.effectiveBusinessRole === "ADMIN";
+    const userStoreIdStr = (user.storeId?._id || user.storeId)?.toString();
     if (
-      user.role !== "SUPER_ADMIN" &&
-      product.storeId.toString() !== user.storeId?.toString()
+      !isMultiStoreAdmin &&
+      product.storeId &&
+      userStoreIdStr &&
+      product.storeId.toString() !== userStoreIdStr
     ) {
       throw new AppError("Access denied", 403);
     }

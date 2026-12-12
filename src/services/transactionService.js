@@ -10,6 +10,9 @@ const InventoryService = require("./inventoryService");
 const PaymentService = require("./paymentService");
 const ReceiptService = require("./receiptService");
 const NotificationService = require("./notificationService");
+const PricingEngineService = require("./pricingEngineService");
+const PricingManagementService = require("./pricingManagementService");
+const MoneyMath = require("../utils/moneyMath");
 const { AppError } = require("../middleware/errorHandler");
 const { isBusinessOwnerRole } = require("../config/roles");
 
@@ -17,24 +20,45 @@ class TransactionService extends BaseService {
   // ============================================================
   // TRANSACTION CREATION
   // ============================================================
-  async createTransactionWithItems(userId, storeId, items, ip, userAgent) {
+  async createTransactionWithItems(userId, storeId, items, ip, userAgent, pricingOptions = {}) {
     if (!storeId) {
       throw new AppError("Store ID is required to create a transaction", 400);
     }
 
-    // Make sure the store actually exists
     const store = await Store.findById(storeId);
     if (!store) {
       throw new AppError("Selected store not found", 404);
     }
 
-    if (!store) {
-      throw new AppError("Selected store not found", 404);
-    }
-
-    // ✅ Phase 3: derive businessId from the store
     const businessId = store.businessId;
     const business = await Business.findById(businessId).select("currency").lean();
+
+    // Central Universal Pricing Engine evaluation (authoritative backend pricing)
+    const evaluation = await PricingEngineService.evaluateCart({
+      businessId,
+      storeId,
+      customerId: pricingOptions.customerId || null,
+      priceListId: pricingOptions.priceListId || null,
+      items,
+      documentDiscount: pricingOptions.documentDiscount || null,
+      deliveryFee: Number(pricingOptions.deliveryFee || 0),
+      additionalCharges: Number(pricingOptions.additionalCharges || 0),
+      user: pricingOptions.user || { _id: userId },
+      approvalToken: pricingOptions.approvalToken || null,
+    });
+
+    if (evaluation.summary.requiresApproval && !pricingOptions.skipApprovalCheck) {
+      const err = new AppError(
+        evaluation.summary.violations?.[0] || "Manager pricing approval is required for this transaction",
+        403,
+      );
+      err.code = "PRICING_APPROVAL_REQUIRED";
+      err.details = {
+        violations: evaluation.summary.violations,
+        evaluation: evaluation.summary,
+      };
+      throw err;
+    }
 
     // Generate transaction number
     const count = await Transaction.countDocuments({ storeId });
@@ -42,10 +66,18 @@ class TransactionService extends BaseService {
 
     // Create transaction
     const transaction = new Transaction({
-      businessId,                                   // ✅ Phase 3
+      businessId,
       transactionNumber,
       storeId,
-      currency: business?.currency || store.currency || "NGN",
+      customerId: pricingOptions.customerId || null,
+      priceListId: evaluation.summary.priceListId || null,
+      documentDiscountType: pricingOptions.documentDiscount?.type || "NONE",
+      documentDiscountValue: Number(pricingOptions.documentDiscount?.value || 0),
+      deliveryFee: evaluation.summary.deliveryFee || 0,
+      additionalCharges: evaluation.summary.additionalCharges || 0,
+      pricingApprovalId: evaluation.summary.approvalId || null,
+      pricingSummarySnapshot: evaluation.summary,
+      currency: evaluation.summary.currency || business?.currency || store.currency || "NGN",
       salesAttendantId: userId,
       salesTimestamp: new Date(),
       status: "PENDING",
@@ -60,30 +92,81 @@ class TransactionService extends BaseService {
 
     await transaction.save();
 
-    // Process items (rollback transaction & reserved stock if any item fails)
+    // Process items with compensating stock rollback if any item fails
     let subtotal = 0;
     let taxTotal = 0;
     let costTotal = 0;
     let addedItems = [];
+    const reservedTracker = [];
     try {
-      const processed = await this.processTransactionItems(transaction, items, storeId);
+      const processed = await this.processTransactionItems(
+        transaction,
+        evaluation.items,
+        storeId,
+        reservedTracker,
+      );
       subtotal = processed.subtotal;
       taxTotal = processed.taxTotal;
       costTotal = processed.costTotal;
       addedItems = processed.addedItems;
     } catch (itemErr) {
+      for (const r of reservedTracker) {
+        try {
+          if (typeof InventoryService.releaseReservedStock === "function") {
+            await InventoryService.releaseReservedStock(r.productId, storeId, r.baseQty);
+          } else {
+            await Inventory.updateOne(
+              { productId: r.productId, storeId },
+              { $inc: { reservedQuantity: -r.baseQty } },
+            );
+          }
+        } catch (_) {
+          await Inventory.updateOne(
+            { productId: r.productId, storeId },
+            { $inc: { reservedQuantity: -r.baseQty } },
+          ).catch(() => {});
+        }
+      }
       await TransactionItem.deleteMany({ transactionId: transaction._id }).catch(() => {});
       await Transaction.deleteOne({ _id: transaction._id }).catch(() => {});
       throw itemErr;
     }
 
-    // Update transaction totals
-    transaction.subtotal = subtotal;
+    // Update transaction totals from central engine summary (decimal-safe)
+    transaction.subtotal = evaluation.summary.subtotal;
     transaction.costTotal = costTotal;
-    transaction.taxTotal = taxTotal;
-    transaction.totalAmount = subtotal + taxTotal;
+    transaction.taxTotal = evaluation.summary.taxTotal;
+    transaction.discountTotal = evaluation.summary.discountTotal;
+    transaction.totalAmount = evaluation.summary.totalAmount;
     transaction.balanceDue = transaction.totalAmount;
     await transaction.save();
+
+    // Atomically increment usageCount for any PricingRules applied to this transaction
+    const appliedRuleIdSet = new Set();
+    for (const line of evaluation.items || []) {
+      for (const rid of line.pricingSnapshot?.appliedRuleIds || []) {
+        if (rid) appliedRuleIdSet.add(String(rid));
+      }
+    }
+    for (const rid of evaluation.summary?.appliedOrderRuleIds || []) {
+      if (rid) appliedRuleIdSet.add(String(rid));
+    }
+    if (appliedRuleIdSet.size > 0) {
+      const PricingRule = require("../models/PricingRule");
+      await PricingRule.updateMany(
+        { _id: { $in: [...appliedRuleIdSet] }, businessId },
+        { $inc: { usageCount: 1 } },
+      ).catch(() => {});
+    }
+
+    // Consume single-use approval token if applied
+    if (pricingOptions.approvalToken) {
+      await PricingManagementService.consumeApprovalToken(
+        businessId,
+        pricingOptions.approvalToken,
+        transaction._id,
+      ).catch(() => {});
+    }
 
     // Log audit
     await this.auditLog(
@@ -123,17 +206,16 @@ class TransactionService extends BaseService {
   }
 
   /**
-   * Process transaction items
+   * Process evaluated transaction items (reserves base-unit inventory & persists immutable pricingSnapshot)
    */
-  async processTransactionItems(transaction, items, storeId) {
+  async processTransactionItems(transaction, items, storeId, reservedTracker = []) {
     let subtotal = 0;
     let taxTotal = 0;
     let costTotal = 0;
     const addedItems = [];
 
     for (const item of items) {
-      const { productId, quantity, customPrice, discount, taxRate: customTaxRate } = item;
-
+      const { productId, quantity } = item;
       if (!productId || !quantity || quantity <= 0) continue;
 
       const product = await Product.findById(productId);
@@ -141,37 +223,31 @@ class TransactionService extends BaseService {
         throw new AppError(`Product ${productId} not found`, 404);
       }
 
-      // Reserve inventory
-      await InventoryService.reserveStock(productId, storeId, quantity);
+      const conversionFactor = Number(item.conversionFactor || 1);
+      const baseQty = MoneyMath.round(quantity * conversionFactor, 4);
 
-      const effectiveUnitPrice =
-        customPrice !== undefined && customPrice !== null && Number.isFinite(Number(customPrice)) && Number(customPrice) >= 0
-          ? Number(customPrice)
-          : Number(product.unitPrice || 0);
-      const effectiveTaxRate =
-        customTaxRate !== undefined && customTaxRate !== null && Number.isFinite(Number(customTaxRate)) && Number(customTaxRate) >= 0
-          ? Number(customTaxRate)
-          : Number(product.taxRate || 0);
-      const lineDiscount =
-        discount !== undefined && discount !== null && Number.isFinite(Number(discount)) && Number(discount) >= 0
-          ? Number(discount)
-          : 0;
+      // Reserve inventory atomically in base units
+      await InventoryService.reserveStock(productId, storeId, baseQty);
+      reservedTracker.push({ productId, baseQty });
 
-      const grossLine = effectiveUnitPrice * quantity;
-      const totalPrice = Math.max(0, grossLine - lineDiscount);
-      const taxAmount = (totalPrice * effectiveTaxRate) / 100;
-      const unitCost = product.costPrice || 0;
-      const cogsAmount = unitCost * quantity;
+      const effectiveUnitPrice = Number(item.unitPrice ?? product.unitPrice ?? 0);
+      const effectiveTaxRate = Number(item.taxRate ?? product.taxRate ?? 0);
+      const lineDiscount = Number(item.discountAmount ?? 0);
+      const totalPrice = Number(item.subtotal ?? MoneyMath.mul(effectiveUnitPrice, quantity));
+      const taxAmount = Number(item.taxAmount ?? 0);
+      const unitCost = Number(item.costPrice ?? MoneyMath.mul(product.costPrice || 0, conversionFactor));
+      const cogsAmount = MoneyMath.mul(unitCost, quantity);
 
       const transactionItem = new TransactionItem({
-        businessId: transaction.businessId,        // ✅ Phase 3
+        businessId: transaction.businessId,
         storeId,
         transactionId: transaction._id,
         productId: product._id,
-        costPrice: unitCost,                       // ✅ Phase 3 / Round 12 #7 — snapshot cost
+        costPrice: unitCost,
         cogsAmount,
 
         sku: product.sku,
+        variantSku: item.variantSku || "",
         name: product.name,
         description: product.description,
         category: product.category,
@@ -179,25 +255,32 @@ class TransactionService extends BaseService {
         brand: product.brand,
         barcode: product.barcode,
         imageUrl: product.imageUrl,
-        unitOfMeasure: product.unitOfMeasure,
+        unitOfMeasure: item.unitName || product.unitOfMeasure,
+        unitCode: item.unitCode || "BASE",
+        conversionFactor,
+        baseUnitQuantity: baseQty,
 
         quantity,
         unitPrice: effectiveUnitPrice,
         discountAmount: lineDiscount,
+        discountPercentage: Number(item.discountPercentage || 0),
         totalPrice,
         taxRate: effectiveTaxRate,
         taxAmount,
+        pricingSnapshot: item.pricingSnapshot || null,
         warehouseLocation: product.warehouseLocation,
       });
 
       await transactionItem.save();
       transaction.items.push(transactionItem._id);
 
-      subtotal += totalPrice;
-      taxTotal += taxAmount;
-      costTotal += cogsAmount;
+      subtotal = MoneyMath.add(subtotal, totalPrice);
+      taxTotal = MoneyMath.add(taxTotal, taxAmount);
+      costTotal = MoneyMath.add(costTotal, cogsAmount);
       addedItems.push({
         productId: product._id,
+        variantSku: item.variantSku || "",
+        unitCode: item.unitCode || "BASE",
         name: product.name,
         quantity,
         totalPrice,
@@ -828,23 +911,40 @@ class TransactionService extends BaseService {
     const releaseErrors = [];
     const targetStoreId = transaction.storeId?._id || transaction.storeId;
 
-    // Aggregate duplicate productId entries in the same batch so cumulative qty is validated strictly
+    // Aggregate duplicate line entries in the same batch (keyed by transactionItemId or productId + variantSku + unitCode)
     const aggregatedMap = new Map();
     for (const release of releasedItems || []) {
+      const txItemId = String(release?.transactionItemId || "").trim();
       const pid = String(release?.productId || "").trim();
+      const vSku = String(release?.variantSku || "").trim();
+      const uCode = String(release?.unitCode || "").trim().toUpperCase();
       const qty = Number(release?.quantity || 0);
-      if (!pid || !Number.isFinite(qty) || qty <= 0 || !Number.isInteger(qty)) {
-        releaseErrors.push({ productId: pid || null, error: "Quantity must be a positive whole number" });
+      if ((!pid && !txItemId) || !Number.isFinite(qty) || qty <= 0) {
+        releaseErrors.push({ productId: pid || null, error: "Quantity must be a positive number" });
         continue;
       }
-      aggregatedMap.set(pid, (aggregatedMap.get(pid) || 0) + qty);
+      const key = txItemId ? `item:${txItemId}` : `prod:${pid}|${vSku}|${uCode}`;
+      const prev = aggregatedMap.get(key);
+      aggregatedMap.set(key, {
+        txItemId,
+        productId: pid,
+        variantSku: vSku,
+        unitCode: uCode,
+        qty: (prev?.qty || 0) + qty,
+      });
     }
 
-    for (const [productId, qty] of aggregatedMap.entries()) {
+    for (const entry of aggregatedMap.values()) {
+      const { txItemId, variantSku, unitCode, qty } = entry;
       const item = (transaction.items || []).find((i) => {
+        if (txItemId && String(i._id) === txItemId) return true;
         const pid = i.productId?._id?.toString() || i.productId?.toString();
-        return pid === productId;
+        if (pid !== entry.productId) return false;
+        if (variantSku && String(i.variantSku || "") !== variantSku) return false;
+        if (unitCode && String(i.unitCode || "BASE").toUpperCase() !== unitCode) return false;
+        return true;
       });
+      const productId = entry.productId || item?.productId?._id?.toString() || item?.productId?.toString() || "";
 
       if (!item) {
         releaseErrors.push({
@@ -875,10 +975,11 @@ class TransactionService extends BaseService {
       }
 
       try {
+        const releaseBaseQty = MoneyMath.round(qty * Number(item.conversionFactor || 1), 4);
         const result = await InventoryService.releaseStock(
           productId,
           targetStoreId,
-          qty,
+          releaseBaseQty,
         );
 
         const newTotalReleased = Math.min(purchasedQty, alreadyReleased + qty);

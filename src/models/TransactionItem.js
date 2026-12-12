@@ -88,6 +88,26 @@ const transactionItemSchema = new mongoose.Schema({
   imageUrl: String,
 
   unitOfMeasure: String,
+  unitCode: {
+    type: String,
+    default: "BASE",
+    uppercase: true,
+    trim: true,
+  },
+  conversionFactor: {
+    type: Number,
+    default: 1,
+    min: 0.0001,
+  },
+  baseUnitQuantity: {
+    type: Number,
+    default: null,
+    min: 0,
+  },
+  pricingSnapshot: {
+    type: mongoose.Schema.Types.Mixed,
+    default: null,
+  },
   warehouseLocation: {
     aisle: String,
     shelf: String,

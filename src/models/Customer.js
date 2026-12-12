@@ -34,8 +34,25 @@ const customerSchema = new mongoose.Schema(
     },
     customerGroup: {
       type: String,
-      enum: ['RETAIL', 'WHOLESALE', 'VIP', 'CORPORATE', 'OTHER'],
       default: 'RETAIL',
+      trim: true,
+    },
+    customerGroupId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'CustomerGroup',
+      default: null,
+      index: true,
+    },
+    assignedPriceListId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'PriceList',
+      default: null,
+    },
+    defaultDiscountPercent: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 100,
     },
     creditLimit: {
       type: Number,

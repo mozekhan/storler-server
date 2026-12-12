@@ -62,6 +62,32 @@ exports.createBusiness = async (req, res) => {
        },
      );
 
+    // Emit non-blocking business onboarding confirmation notification
+    try {
+      const NotificationEngineService = require('../services/notificationEngineService');
+      NotificationEngineService.emitEvent({
+        eventId: `biz-reg-${result.business._id}`,
+        eventType: 'BUSINESS_REGISTERED',
+        businessId: result.business._id,
+        entityType: 'Business',
+        entityId: result.business._id,
+        payload: {
+          title: `Welcome! ${result.business.name} is live on Storler`,
+          message: `Your business "${result.business.name}" has been registered successfully.`,
+          businessName: result.business.name,
+          currency: result.business.currency || 'NGN',
+          planName: result.subscription?.planCode || 'Starter',
+          directRecipients: [
+            {
+              userId: req.user._id,
+              email: req.user.email,
+              name: `${req.user.firstName || ''} ${req.user.lastName || ''}`.trim(),
+            },
+          ],
+        },
+      }).catch(() => {});
+    } catch (_) {}
+
     res.status(201).json({
       success: true,
       data: {

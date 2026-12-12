@@ -217,7 +217,8 @@ exports.getReceiptPreview = async (req, res) => {
     } else {
       // Generate receipt data if not cached
       const transaction = await TransactionService.getTransactionById(receipt.transactionId._id, req.user);
-      receiptData = await ReceiptService.generateReceiptData(transaction, receipt.type);
+      const generated = await ReceiptService.generateReceiptData(transaction, receipt.type);
+      receiptData = generated?.receiptData || generated;
       receipt.receiptData = receiptData;
       await receipt.save();
       formattedText = ReceiptService.formatReceiptForPrinting(receiptData);

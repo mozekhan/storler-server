@@ -54,6 +54,23 @@ exports.submitContact = async (req, res) => {
       ip: req.ip,
     });
 
+    // Non-blocking support email notification via Resend adapter
+    try {
+      const ResendEmailAdapter = require('../services/resendEmailAdapter');
+      const { getNotificationConfig } = require('../config/notificationConfig');
+      const cfg = getNotificationConfig();
+      ResendEmailAdapter.sendTrackedEmail({
+        to: cfg.emailReplyTo,
+        templateKey: 'support_response',
+        templateData: {
+          subject: `[Contact Inquiry] ${subject ? String(subject).trim() : 'General Inquiry'} — ${String(name).trim()}`,
+          headline: `New Public Inquiry from ${String(name).trim()}`,
+          message: `From: ${String(name).trim()} (${String(email).trim()})${company ? ` · Company: ${String(company).trim()}` : ''}\n\n${String(message).trim()}`,
+        },
+        category: 'PLATFORM',
+      }).catch(() => {});
+    } catch (_) {}
+
     res.status(201).json({
       success: true,
       message: 'Thank you! Your message has been received and our team will respond shortly.',

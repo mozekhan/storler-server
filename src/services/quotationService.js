@@ -9,6 +9,8 @@ const Quotation = require('../models/Quotation');
 const QuotationRevision = require('../models/QuotationRevision');
 const QuotationActivity = require('../models/QuotationActivity');
 const TransactionService = require('./transactionService');
+const PricingEngineService = require('./pricingEngineService');
+const MoneyMath = require('../utils/moneyMath');
 const SubscriptionService = require('./subscriptionService');
 const DocumentDesignService = require('./documentDesignService');
 const { sanitizeDesignConfig } = require('../config/documentDesignSchema');
@@ -254,8 +256,61 @@ class QuotationService {
       this._buildStoreSnapshot(businessId, resolvedStoreId),
     ]);
     const enrichedItems = await this._enrichItemsFromProducts(businessId, payload.items);
+    const productBacked = enrichedItems.filter((it) => it.productId);
+    let evaluatedByKey = new Map();
+    let evaluatedSummary = null;
+    if (productBacked.length > 0) {
+      try {
+        const evalRes = await PricingEngineService.evaluateCart({
+          businessId,
+          storeId: resolvedStoreId,
+          customerId: payload.customerId || null,
+          priceListId: payload.priceListId || null,
+          items: productBacked.map((it) => ({
+            productId: it.productId,
+            variantSku: it.variantSku || undefined,
+            unitCode: it.unitCode || 'BASE',
+            quantity: Number(it.quantity || 1),
+            requestedUnitPrice: it.unitPrice != null ? Number(it.unitPrice) : undefined,
+            requestedDiscount: it.lineDiscount != null ? Number(it.lineDiscount) : undefined,
+            taxRate: it.taxRate != null ? Number(it.taxRate) : undefined,
+          })),
+          documentDiscount:
+            payload.discountType && payload.discountType !== 'NONE'
+              ? { type: payload.discountType, value: Number(payload.discountValue || 0) }
+              : null,
+          deliveryFee: Number(payload.deliveryFee || 0),
+          additionalCharges: Number(payload.additionalCharges || 0),
+          user: payload._user || { _id: userId },
+          approvalToken: payload.approvalToken || null,
+        });
+        evaluatedSummary = evalRes.summary;
+        for (const el of evalRes.items || []) {
+          const k = `${el.productId}|${el.variantSku || ''}|${el.unitCode || 'BASE'}`;
+          evaluatedByKey.set(k, el);
+        }
+      } catch (_) {}
+    }
+
+    const pricedItems = enrichedItems.map((it) => {
+      if (!it.productId) return it;
+      const k = `${String(it.productId)}|${it.variantSku || ''}|${(it.unitCode || 'BASE').toUpperCase()}`;
+      const ev = evaluatedByKey.get(k);
+      if (!ev) return it;
+      return {
+        ...it,
+        variantSku: ev.variantSku || it.variantSku || '',
+        unitCode: ev.unitCode || it.unitCode || 'BASE',
+        conversionFactor: ev.conversionFactor || 1,
+        unitPrice: MoneyMath.round(ev.unitPrice, 2),
+        lineDiscount: MoneyMath.round(ev.discountAmount, 2),
+        taxRate: ev.taxRate,
+        pricingSnapshot: ev.pricingSnapshot || null,
+      };
+    });
+
     const totals = computeQuotationTotals({
-      items: enrichedItems,
+      items: pricedItems,
       discountType: payload.discountType || 'NONE',
       discountValue: payload.discountValue || 0,
       deliveryFee: payload.deliveryFee || 0,
@@ -310,7 +365,8 @@ class QuotationService {
       status: initialStatus,
       issueDate,
       expiryDate,
-      currency: payload.currency || bizCtx.business.currency || 'NGN',
+      priceListId: payload.priceListId || evaluatedSummary?.priceListId || null,
+      currency: payload.currency || evaluatedSummary?.currency || bizCtx.business.currency || 'NGN',
       customerId: cust.customerId,
       customerSnapshot: cust.customerSnapshot,
       businessProfileSnapshot: bizCtx.snapshot,
@@ -359,8 +415,59 @@ class QuotationService {
 
     if (payload.items) {
       const enriched = await this._enrichItemsFromProducts(businessId, payload.items);
+      const productBacked = enriched.filter((it) => it.productId);
+      const effectivePriceListId = payload.priceListId !== undefined ? payload.priceListId : doc.priceListId;
+      const effectiveCustomerId = payload.customerId !== undefined ? payload.customerId : doc.customerId;
+      let evaluatedByKey = new Map();
+      if (productBacked.length > 0) {
+        try {
+          const evalRes = await PricingEngineService.evaluateCart({
+            businessId,
+            storeId: payload.storeId || doc.storeId || null,
+            customerId: effectiveCustomerId || null,
+            priceListId: effectivePriceListId || null,
+            items: productBacked.map((it) => ({
+              productId: it.productId,
+              variantSku: it.variantSku || undefined,
+              unitCode: it.unitCode || 'BASE',
+              quantity: Number(it.quantity || 1),
+              requestedUnitPrice: it.unitPrice != null ? Number(it.unitPrice) : undefined,
+              requestedDiscount: it.lineDiscount != null ? Number(it.lineDiscount) : undefined,
+              taxRate: it.taxRate != null ? Number(it.taxRate) : undefined,
+            })),
+            documentDiscount:
+              (payload.discountType ?? doc.discountType) && (payload.discountType ?? doc.discountType) !== 'NONE'
+                ? { type: payload.discountType ?? doc.discountType, value: Number(payload.discountValue ?? doc.discountValue ?? 0) }
+                : null,
+            deliveryFee: Number(payload.deliveryFee ?? doc.deliveryFee ?? 0),
+            additionalCharges: Number(payload.additionalCharges ?? doc.additionalCharges ?? 0),
+            user: payload._user || { _id: userId },
+            approvalToken: payload.approvalToken || null,
+          });
+          for (const el of evalRes.items || []) {
+            const k = `${el.productId}|${el.variantSku || ''}|${el.unitCode || 'BASE'}`;
+            evaluatedByKey.set(k, el);
+          }
+        } catch (_) {}
+      }
+      const pricedItems = enriched.map((it) => {
+        if (!it.productId) return it;
+        const k = `${String(it.productId)}|${it.variantSku || ''}|${(it.unitCode || 'BASE').toUpperCase()}`;
+        const ev = evaluatedByKey.get(k);
+        if (!ev) return it;
+        return {
+          ...it,
+          variantSku: ev.variantSku || it.variantSku || '',
+          unitCode: ev.unitCode || it.unitCode || 'BASE',
+          conversionFactor: ev.conversionFactor || 1,
+          unitPrice: MoneyMath.round(ev.unitPrice, 2),
+          lineDiscount: MoneyMath.round(ev.discountAmount, 2),
+          taxRate: ev.taxRate,
+          pricingSnapshot: ev.pricingSnapshot || null,
+        };
+      });
       const totals = computeQuotationTotals({
-        items: enriched,
+        items: pricedItems,
         discountType: payload.discountType ?? doc.discountType,
         discountValue: payload.discountValue ?? doc.discountValue,
         deliveryFee: payload.deliveryFee ?? doc.deliveryFee,
@@ -373,6 +480,7 @@ class QuotationService {
       doc.deliveryFee = totals.deliveryFee;
       doc.additionalCharges = totals.additionalCharges;
       doc.totalAmount = totals.totalAmount;
+      if (payload.priceListId !== undefined) doc.priceListId = payload.priceListId || null;
     }
 
     if (payload.customerId !== undefined || payload.customerSnapshot || payload.customerName) {
@@ -511,9 +619,11 @@ class QuotationService {
       .filter((i) => i.productId)
       .map((i) => ({
         productId: i.productId,
+        variantSku: i.variantSku || undefined,
+        unitCode: i.unitCode || 'BASE',
         quantity: Number(i.quantity),
-        customPrice: Number(i.unitPrice),
-        discount: Number(i.lineDiscount || 0),
+        requestedUnitPrice: Number(i.unitPrice),
+        requestedDiscount: Number(i.lineDiscount || 0),
         taxRate: Number(i.taxRate || 0),
       }));
 
@@ -537,6 +647,17 @@ class QuotationService {
       txItems,
       ip,
       userAgent,
+      {
+        customerId: doc.customerId || null,
+        priceListId: doc.priceListId || null,
+        documentDiscount:
+          doc.discountType && doc.discountType !== 'NONE'
+            ? { type: doc.discountType, value: Number(doc.discountValue || 0) }
+            : null,
+        deliveryFee: Number(doc.deliveryFee || 0),
+        additionalCharges: Number(doc.additionalCharges || 0),
+        approvalToken: doc.approvalToken || null,
+      },
     );
 
     // TransactionService.createTransactionWithItems returns the transaction object directly

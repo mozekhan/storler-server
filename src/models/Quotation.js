@@ -20,6 +20,25 @@ const quotationItemSchema = new mongoose.Schema(
       type: String,
       default: 'each',
     },
+    variantSku: {
+      type: String,
+      default: '',
+    },
+    unitCode: {
+      type: String,
+      default: 'BASE',
+      uppercase: true,
+      trim: true,
+    },
+    conversionFactor: {
+      type: Number,
+      default: 1,
+      min: 0.0001,
+    },
+    pricingSnapshot: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
     quantity: {
       type: Number,
       required: true,
@@ -121,6 +140,16 @@ const quotationSchema = new mongoose.Schema(
     currency: {
       type: String,
       default: 'NGN',
+    },
+    priceListId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'PriceList',
+      default: null,
+    },
+    pricingApprovalId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'PricingApproval',
+      default: null,
     },
     customerId: {
       type: mongoose.Schema.Types.ObjectId,

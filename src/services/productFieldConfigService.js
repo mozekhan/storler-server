@@ -131,13 +131,14 @@ class ProductFieldConfigService extends BaseService {
     // soft-move: copy the value to `customFields.${key}__archived` on every
     // product rather than deleting. Phase 4 exposes this as "archived values".
     if (deletedKeys.length > 0) {
+      const targetMap = entity === 'pricing' ? 'customPricing' : 'customFields';
       const update = {};
       for (const key of deletedKeys) {
-        update[`customFields.${key}__archived`] = `$customFields.${key}`;
+        update[`${targetMap}.${key}__archived`] = `$${targetMap}.${key}`;
       }
       await Product.updateMany({ businessId }, [
         { $set: update },
-        ...deletedKeys.map((key) => ({ $unset: `customFields.${key}` })),
+        ...deletedKeys.map((key) => ({ $unset: `${targetMap}.${key}` })),
       ]);
     }
 

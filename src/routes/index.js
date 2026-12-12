@@ -31,6 +31,7 @@ const productStudioRoutes = require('./productStudioRoutes');
 const catalogueRoutes = require('./catalogueRoutes');
 const quotationRoutes = require('./quotationRoutes');
 const documentDesignRoutes = require('./documentDesignRoutes');
+const pricingRoutes = require('./pricingRoutes');
 
 
 // Mount routes
@@ -62,12 +63,30 @@ router.use('/v1/product-studio', productStudioRoutes);
 router.use('/v1/catalogues', catalogueRoutes);
 router.use('/v1/quotations', quotationRoutes);
 router.use('/v1/document-design', documentDesignRoutes);
+router.use('/pricing', pricingRoutes);
 
 
 router.post(
   '/webhooks/revenuecat',
   express.json({ limit: '1mb' }),
   require('../controllers/subscriptionPurchaseController').revenueCatWebhook,
+);
+
+// Cryptographically verified Resend delivery webhook (uses raw body for Svix HMAC check)
+router.post(
+  '/webhooks/resend',
+  express.raw({ type: 'application/json', limit: '1mb' }),
+  require('../controllers/resendWebhookController').handleResendWebhook,
+);
+
+// Public RFC-8058 one-click marketing unsubscribe (never disables security/verification emails)
+router.get(
+  '/public/notifications/unsubscribe',
+  require('../controllers/resendWebhookController').handleMarketingUnsubscribe,
+);
+router.post(
+  '/public/notifications/unsubscribe',
+  require('../controllers/resendWebhookController').handleMarketingUnsubscribe,
 );
 
 // Health check

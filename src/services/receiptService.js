@@ -28,12 +28,17 @@ class ReceiptService extends BaseService {
             sku: itemRef.sku || product.sku || "",
             name: itemRef.name || product.name || "Item",
             quantity: itemRef.quantity || 0,
-            unitPrice: itemRef.unitPrice || 0,
-            totalPrice: itemRef.totalPrice || 0,
-            taxRate: itemRef.taxRate || product.taxRate || 0,
-            taxAmount: itemRef.taxAmount || 0,
-            discountAmount: itemRef.discountAmount || 0,
-            discountPercentage: itemRef.discountPercentage || 0,
+            unitCode: itemRef.unitCode || itemRef.pricingSnapshot?.unitCode || "BASE",
+            unitName: itemRef.pricingSnapshot?.unitName || itemRef.unitCode || "pcs",
+            conversionFactor: itemRef.conversionFactor || itemRef.pricingSnapshot?.conversionFactor || 1,
+            variantSku: itemRef.variantSku || "",
+            unitPrice: itemRef.unitPrice ?? 0,
+            totalPrice: itemRef.totalPrice ?? 0,
+            taxRate: itemRef.taxRate ?? product.taxRate ?? 0,
+            taxAmount: itemRef.taxAmount ?? 0,
+            discountAmount: itemRef.discountAmount ?? 0,
+            discountPercentage: itemRef.discountPercentage ?? 0,
+            pricingSnapshot: itemRef.pricingSnapshot || null,
             warehouseLocation: itemRef.warehouseLocation || {},
             purchasedQuantity: itemRef.quantity || 0,
             isReleased: Boolean(itemRef.isReleased || (itemRef.releasedQuantity || 0) >= (itemRef.quantity || 0)),
@@ -120,9 +125,11 @@ class ReceiptService extends BaseService {
         phone: store.phone || "",
         email: store.email || "",
         taxRate: store.taxRate || 0,
-        currency: store.currency || "USD",
+        currency: populatedTransaction.currency || store.currency || "NGN",
         receiptFooter: store.receiptFooter || "Thank you for your business!",
       },
+
+      pricingSummarySnapshot: populatedTransaction.pricingSummarySnapshot || null,
 
       transaction: {
         id: populatedTransaction._id,
@@ -393,15 +400,16 @@ class ReceiptService extends BaseService {
     receipt += `Status: ${receiptData.transaction.status}\n`;
     receipt += `${thinLine}\n`;
 
-    receipt += this._formatItemsSection(receiptData.items);
+    const currency = receiptData.store?.currency || "NGN";
+    receipt += this._formatItemsSection(receiptData.items, currency);
 
     if (receiptData.releasedItems && receiptData.releasedItems.length > 0) {
       receipt += `${thinLine}\n`;
-      receipt += this._formatReleasedItemsSection(receiptData.releasedItems);
+      receipt += this._formatReleasedItemsSection(receiptData.releasedItems, currency);
     }
 
     receipt += `${thinLine}\n`;
-    receipt += this._formatSummarySection(receiptData.summary);
+    receipt += this._formatSummarySection(receiptData.summary, currency);
 
     receipt += `${thinLine}\n`;
     receipt += this._formatStaffSection(receiptData.staff);
@@ -428,7 +436,12 @@ class ReceiptService extends BaseService {
     return receipt;
   }
 
-  _formatItemsSection(items) {
+  _getCurrencySymbol(currency = "NGN") {
+    const map = { NGN: "NGN ", USD: "$", EUR: "EUR ", GBP: "GBP ", GHS: "GHS ", KES: "KES ", ZAR: "ZAR " };
+    return map[String(currency || "NGN").toUpperCase()] || `${currency} `;
+  }
+
+  _formatItemsSection(items, currency = "NGN") {
     if (!items || items.length === 0) {
       return "No items in this receipt\n";
     }
@@ -441,23 +454,27 @@ class ReceiptService extends BaseService {
     let totalItems = 0;
     let totalQuantity = 0;
 
+    const cur = this._getCurrencySymbol(currency);
     for (const item of items) {
       const name =
         item.name.length > 22 ? item.name.substring(0, 20) + ".." : item.name;
-      section += `${this._padRight(name, 22)}${this._padRight(item.quantity.toString(), 6)}${this._padRight("$" + item.unitPrice.toFixed(2), 12)}${this._padRight("$" + item.taxAmount.toFixed(2), 8)}$${item.totalPrice.toFixed(2)}\n`;
+      const qtyStr = item.unitCode && item.unitCode !== "BASE" ? `${item.quantity}${item.unitCode.slice(0, 3)}` : item.quantity.toString();
+      section += `${this._padRight(name, 22)}${this._padRight(qtyStr, 6)}${this._padRight(cur + Number(item.unitPrice || 0).toFixed(2), 12)}${this._padRight(cur + Number(item.taxAmount || 0).toFixed(2), 8)}${cur}${Number(item.totalPrice || 0).toFixed(2)}\n`;
 
-      if (item.sku) {
-        section += `  SKU: ${item.sku}`;
-        if (item.discountAmount > 0) {
-          section += ` | Discount: $${item.discountAmount.toFixed(2)}`;
-        }
+      if (item.sku || item.discountAmount > 0 || item.pricingSnapshot?.priceListName) {
+        const parts = [];
+        if (item.sku) parts.push(`SKU: ${item.sku}`);
+        if (item.pricingSnapshot?.priceListName) parts.push(`List: ${item.pricingSnapshot.priceListName}`);
+        if (item.discountAmount > 0) parts.push(`Discount: ${cur}${Number(item.discountAmount).toFixed(2)}`);
         if (
           item.warehouseLocation &&
           (item.warehouseLocation.aisle || item.warehouseLocation.shelf)
         ) {
-          section += ` | Location: ${item.warehouseLocation.aisle || ""}${item.warehouseLocation.shelf ? "-" + item.warehouseLocation.shelf : ""}`;
+          parts.push(`Location: ${item.warehouseLocation.aisle || ""}${item.warehouseLocation.shelf ? "-" + item.warehouseLocation.shelf : ""}`);
         }
-        section += "\n";
+        if (parts.length > 0) {
+          section += `  ${parts.join(" | ")}\n`;
+        }
       }
 
       totalItems++;
@@ -470,10 +487,11 @@ class ReceiptService extends BaseService {
     return section;
   }
 
-  _formatReleasedItemsSection(releasedItems) {
+  _formatReleasedItemsSection(releasedItems, currency = "NGN") {
     if (!releasedItems || releasedItems.length === 0) {
       return "";
     }
+    const cur = this._getCurrencySymbol(currency);
 
     let section = "RELEASED ITEMS\n";
     section += "─".repeat(56) + "\n";
@@ -484,7 +502,7 @@ class ReceiptService extends BaseService {
       const name = item.productName || "Item";
       const displayName =
         name.length > 22 ? name.substring(0, 20) + ".." : name;
-      section += `${this._padRight(displayName, 22)}${this._padRight(item.quantityReleased.toString(), 6)}${this._padRight("$" + item.unitPrice.toFixed(2), 12)}$${item.totalPrice.toFixed(2)}\n`;
+      section += `${this._padRight(displayName, 22)}${this._padRight(item.quantityReleased.toString(), 6)}${this._padRight(cur + Number(item.unitPrice || 0).toFixed(2), 12)}${cur}${Number(item.totalPrice || 0).toFixed(2)}\n`;
       if (item.releasedByName) {
         section += `  Released By: ${item.releasedByName}\n`;
       }
@@ -493,19 +511,20 @@ class ReceiptService extends BaseService {
     return section;
   }
 
-  _formatSummarySection(summary) {
+  _formatSummarySection(summary, currency = "NGN") {
+    const cur = this._getCurrencySymbol(currency);
     let section = "SUMMARY\n";
     section += "─".repeat(56) + "\n";
-    section += `Subtotal: ${this._padLeft("$" + summary.subtotal.toFixed(2), 47)}\n`;
-    section += `Tax: ${this._padLeft("$" + summary.taxTotal.toFixed(2), 52)}\n`;
-    if (summary.discountTotal > 0) {
-      section += `Discount: ${this._padLeft("- $" + summary.discountTotal.toFixed(2), 48)}\n`;
+    section += `Subtotal: ${this._padLeft(cur + Number(summary.subtotal || 0).toFixed(2), 47)}\n`;
+    section += `Tax: ${this._padLeft(cur + Number(summary.taxTotal || 0).toFixed(2), 52)}\n`;
+    if (Number(summary.discountTotal || 0) > 0) {
+      section += `Discount: ${this._padLeft("-" + cur + Number(summary.discountTotal).toFixed(2), 48)}\n`;
     }
     section += "─".repeat(56) + "\n";
-    section += `TOTAL: ${this._padLeft("$" + summary.totalAmount.toFixed(2), 50)}\n`;
+    section += `TOTAL: ${this._padLeft(cur + Number(summary.totalAmount || 0).toFixed(2), 50)}\n`;
     section += "─".repeat(56) + "\n";
-    section += `Amount Paid: ${this._padLeft("$" + summary.amountPaid.toFixed(2), 44)}\n`;
-    section += `Change: ${this._padLeft("$" + summary.changeAmount.toFixed(2), 50)}\n`;
+    section += `Amount Paid: ${this._padLeft(cur + Number(summary.amountPaid || 0).toFixed(2), 44)}\n`;
+    section += `Change: ${this._padLeft(cur + Number(summary.changeAmount || 0).toFixed(2), 50)}\n`;
     section += `Payment Method: ${summary.paymentMethod}\n`;
     if (summary.paymentReference) {
       section += `Reference: ${summary.paymentReference}\n`;

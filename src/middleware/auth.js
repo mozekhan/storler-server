@@ -96,5 +96,6 @@ const protect = async (req, res, next) => {
   }
 };
 
+protect.protect = protect;
 protect.invalidateUserAuthCache = invalidateUserAuthCache;
 module.exports = protect;

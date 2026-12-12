@@ -76,10 +76,26 @@ router.get('/admins', requirePlatformPermission('admins:manage'), platformContro
 router.post('/admins', requirePlatformPermission('admins:manage'), platformController.createAdmin);
 router.patch('/admins/:id', requirePlatformPermission('admins:manage'), platformController.updateAdmin);
 
-// Bulk Email Campaigns (Resend)
+// Bulk Email Campaigns (Legacy Resend endpoint preserved for backward compatibility)
 router.get('/emails/meta', requirePlatformPermission('users:manage'), platformEmailController.getMeta);
 router.post('/emails/preview-audience', requirePlatformPermission('users:manage'), platformEmailController.previewAudience);
 router.post('/emails/bulk', requirePlatformPermission('users:manage'), platformEmailController.sendBulk);
 router.get('/emails/history', requirePlatformPermission('users:manage'), platformEmailController.listHistory);
+
+// Centralized Enterprise Notification & Communication Centre (Platform Admin)
+const notifMgmt = require('../controllers/notificationManagementController');
+router.get('/notifications/analytics', requirePlatformPermission('notifications:manage'), notifMgmt.getPlatformAnalytics);
+router.get('/notifications/deliveries', requirePlatformPermission('notifications:manage'), notifMgmt.listPlatformDeliveries);
+router.post('/notifications/deliveries/:id/retry', requirePlatformPermission('notifications:manage'), notifMgmt.retryPlatformDelivery);
+router.get('/notifications/settings', requirePlatformPermission('notifications:manage'), notifMgmt.getPlatformSettings);
+router.put('/notifications/settings', requirePlatformPermission('notifications:manage'), notifMgmt.updatePlatformSettings);
+router.post('/notifications/campaigns/preview-audience', requirePlatformPermission('notifications:manage'), notifMgmt.previewCampaignAudience);
+router.post('/notifications/campaigns/test-email', requirePlatformPermission('notifications:manage'), notifMgmt.sendCampaignTestEmail);
+router.post('/notifications/campaigns', requirePlatformPermission('notifications:manage'), notifMgmt.createCampaign);
+router.get('/notifications/campaigns', requirePlatformPermission('notifications:manage'), notifMgmt.listCampaigns);
+router.post('/notifications/campaigns/:id/cancel', requirePlatformPermission('notifications:manage'), notifMgmt.cancelCampaign);
+router.get('/notifications/templates', requirePlatformPermission('notifications:manage'), notifMgmt.listTemplates);
+router.post('/notifications/templates', requirePlatformPermission('notifications:manage'), notifMgmt.saveTemplate);
+router.get('/notifications/audit-logs', requirePlatformPermission('notifications:manage'), notifMgmt.listPlatformAuditLogs);
 
 module.exports = router;

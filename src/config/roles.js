@@ -18,6 +18,11 @@ const PlatformPermissions = {
   PLATFORM_SETTINGS: 'platform:settings',
   SUPPORT_MANAGE: 'support:manage',
   NOTIFICATIONS_MANAGE: 'notifications:manage',
+  NOTIFICATION_SEND_CAMPAIGN: 'notification:send_campaign',
+  NOTIFICATION_MANAGE_TEMPLATES: 'notification:manage_templates',
+  NOTIFICATION_MANAGE_PLATFORM_ALERTS: 'notification:manage_platform_alerts',
+  NOTIFICATION_VIEW_DELIVERY_LOGS: 'notification:view_delivery_logs',
+  NOTIFICATION_MANAGE_PLATFORM_COMMUNICATION: 'notification:manage_platform_communication',
 };
 
 // Business-level roles live strictly on User accounts & never grant platform privileges.
@@ -136,7 +141,40 @@ const Permissions = {
   QUOTATION_DELETE: 'quotation:delete',
 
   DOCUMENT_TEMPLATE_MANAGE: 'document_template:manage',
+
+  // Universal Pricing Engine permissions (strictly business-domain; never granted to PlatformAdmin)
+  PRICING_READ: 'pricing:read',
+  PRICING_CREATE: 'pricing:create',
+  PRICING_UPDATE: 'pricing:update',
+  PRICING_DELETE: 'pricing:delete',
+  PRICING_OVERRIDE: 'pricing:override',
+  PRICING_APPROVE: 'pricing:approve',
+  PRICING_MANAGE_PRICE_LISTS: 'pricing:manage_price_lists',
+  PRICING_MANAGE_RULES: 'pricing:manage_rules',
+  PRICING_VIEW_COST: 'pricing:view_cost',
+  PRICING_MANAGE_CUSTOMER_AGREEMENTS: 'pricing:manage_customer_agreements',
+
+  // Business-domain Notification permissions
+  NOTIFICATION_READ: 'notification:read',
+  NOTIFICATION_MANAGE_PREFERENCES: 'notification:manage_preferences',
+  NOTIFICATION_MANAGE_BUSINESS_SETTINGS: 'notification:manage_business_settings',
+  NOTIFICATION_SEND: 'notification:send',
+  NOTIFICATION_VIEW_DELIVERY_LOGS: 'notification:view_delivery_logs',
+  NOTIFICATION_ACKNOWLEDGE: 'notification:acknowledge',
 };
+
+const ALL_PRICING_PERMISSIONS = [
+  Permissions.PRICING_READ,
+  Permissions.PRICING_CREATE,
+  Permissions.PRICING_UPDATE,
+  Permissions.PRICING_DELETE,
+  Permissions.PRICING_OVERRIDE,
+  Permissions.PRICING_APPROVE,
+  Permissions.PRICING_MANAGE_PRICE_LISTS,
+  Permissions.PRICING_MANAGE_RULES,
+  Permissions.PRICING_VIEW_COST,
+  Permissions.PRICING_MANAGE_CUSTOMER_AGREEMENTS,
+];
 
 const ALL_ENTERPRISE_DOCUMENT_PERMISSIONS = [
   Permissions.CATALOGUE_READ,
@@ -215,7 +253,14 @@ const RolePermissions = {
     Permissions.PRODUCT_STUDIO_USE,
     Permissions.PRODUCT_STUDIO_APPROVE,
     ...ALL_ENTERPRISE_DOCUMENT_PERMISSIONS,
-    ...ALL_BUSINESS_REPORT_PERMISSIONS
+    ...ALL_BUSINESS_REPORT_PERMISSIONS,
+    ...ALL_PRICING_PERMISSIONS,
+    Permissions.NOTIFICATION_READ,
+    Permissions.NOTIFICATION_MANAGE_PREFERENCES,
+    Permissions.NOTIFICATION_MANAGE_BUSINESS_SETTINGS,
+    Permissions.NOTIFICATION_SEND,
+    Permissions.NOTIFICATION_VIEW_DELIVERY_LOGS,
+    Permissions.NOTIFICATION_ACKNOWLEDGE
   ],
   [Roles.SALES_MANAGER]: [
     Permissions.TRANSACTION_CREATE,
@@ -242,7 +287,19 @@ const RolePermissions = {
     Permissions.REPORT_CUSTOMER_READ,
     Permissions.REPORT_EMPLOYEE_READ,
     Permissions.REPORT_CREDIT_READ,
-    Permissions.REPORT_EXPORT
+    Permissions.REPORT_EXPORT,
+    Permissions.PRICING_READ,
+    Permissions.PRICING_CREATE,
+    Permissions.PRICING_UPDATE,
+    Permissions.PRICING_OVERRIDE,
+    Permissions.PRICING_APPROVE,
+    Permissions.PRICING_MANAGE_PRICE_LISTS,
+    Permissions.PRICING_MANAGE_RULES,
+    Permissions.PRICING_MANAGE_CUSTOMER_AGREEMENTS,
+    Permissions.NOTIFICATION_READ,
+    Permissions.NOTIFICATION_MANAGE_PREFERENCES,
+    Permissions.NOTIFICATION_SEND,
+    Permissions.NOTIFICATION_ACKNOWLEDGE
   ],
   [Roles.SALES_ATTENDANT]: [
     Permissions.TRANSACTION_CREATE,
@@ -257,7 +314,11 @@ const RolePermissions = {
     Permissions.QUOTATION_UPDATE,
     Permissions.QUOTATION_SEND,
     Permissions.QUOTATION_CONVERT,
-    Permissions.REPORT_SALES_READ
+    Permissions.REPORT_SALES_READ,
+    Permissions.PRICING_READ,
+    Permissions.NOTIFICATION_READ,
+    Permissions.NOTIFICATION_MANAGE_PREFERENCES,
+    Permissions.NOTIFICATION_ACKNOWLEDGE
   ],
   [Roles.FINANCE_MANAGER]: [
     Permissions.PAYMENT_PROCESS,
@@ -289,14 +350,31 @@ const RolePermissions = {
     Permissions.REPORT_FORECAST_READ,
     Permissions.REPORT_AI_READ,
     Permissions.REPORT_EXPORT,
-    Permissions.REPORT_SCHEDULE
+    Permissions.REPORT_SCHEDULE,
+    Permissions.PRICING_READ,
+    Permissions.PRICING_CREATE,
+    Permissions.PRICING_UPDATE,
+    Permissions.PRICING_OVERRIDE,
+    Permissions.PRICING_APPROVE,
+    Permissions.PRICING_MANAGE_PRICE_LISTS,
+    Permissions.PRICING_MANAGE_RULES,
+    Permissions.PRICING_VIEW_COST,
+    Permissions.PRICING_MANAGE_CUSTOMER_AGREEMENTS,
+    Permissions.NOTIFICATION_READ,
+    Permissions.NOTIFICATION_MANAGE_PREFERENCES,
+    Permissions.NOTIFICATION_VIEW_DELIVERY_LOGS,
+    Permissions.NOTIFICATION_ACKNOWLEDGE
   ],
   [Roles.FINANCE_CASHIER]: [
     Permissions.PAYMENT_PROCESS,
     Permissions.TRANSACTION_READ_ALL,
     Permissions.CUSTOMER_READ,
     Permissions.REPORT_PAYMENT_READ,
-    Permissions.REPORT_CREDIT_READ
+    Permissions.REPORT_CREDIT_READ,
+    Permissions.PRICING_READ,
+    Permissions.NOTIFICATION_READ,
+    Permissions.NOTIFICATION_MANAGE_PREFERENCES,
+    Permissions.NOTIFICATION_ACKNOWLEDGE
   ],
   [Roles.WAREHOUSE_MANAGER]: [
     Permissions.INVENTORY_READ,
@@ -318,14 +396,22 @@ const RolePermissions = {
     Permissions.REPORT_PURCHASE_READ,
     Permissions.REPORT_SUPPLIER_READ,
     Permissions.REPORT_OPERATIONS_READ,
-    Permissions.REPORT_EXPORT
+    Permissions.REPORT_EXPORT,
+    Permissions.PRICING_READ,
+    Permissions.PRICING_VIEW_COST,
+    Permissions.NOTIFICATION_READ,
+    Permissions.NOTIFICATION_MANAGE_PREFERENCES,
+    Permissions.NOTIFICATION_ACKNOWLEDGE
   ],
   [Roles.WAREHOUSE_STAFF]: [
     Permissions.INVENTORY_READ,
     Permissions.INVENTORY_RELEASE,
     Permissions.PRODUCT_READ,
     Permissions.TRANSACTION_READ_ALL,
-    Permissions.REPORT_OPERATIONS_READ
+    Permissions.REPORT_OPERATIONS_READ,
+    Permissions.NOTIFICATION_READ,
+    Permissions.NOTIFICATION_MANAGE_PREFERENCES,
+    Permissions.NOTIFICATION_ACKNOWLEDGE
   ]
 };
 

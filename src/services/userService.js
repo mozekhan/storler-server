@@ -10,8 +10,26 @@ class UserService extends BaseService {
   async getUsers(query, requestingUser) {
     const { page = 1, limit = 20, search, role, storeId, isActive } = query;
     const filter = {};
+    const businessId = (
+      requestingUser.businessId?._id ||
+      requestingUser.businessId ||
+      requestingUser.currentBusinessId?._id ||
+      requestingUser.currentBusinessId
+    )?.toString();
 
-    if (requestingUser.role !== 'SUPER_ADMIN') {
+    if (businessId) {
+      const BusinessMembership = require('../models/BusinessMembership');
+      const memberships = await BusinessMembership.find({ businessId, status: 'ACTIVE' })
+        .select('userId')
+        .lean();
+      filter._id = { $in: memberships.map((m) => m.userId) };
+    }
+
+    const isMultiStore =
+      requestingUser.role === 'BUSINESS_OWNER' ||
+      requestingUser.role === 'SUPER_ADMIN' ||
+      requestingUser.role === 'ADMIN';
+    if (!isMultiStore) {
       filter.storeId = requestingUser.storeId?._id || requestingUser.storeId;
     } else if (storeId) {
       filter.storeId = storeId;
@@ -58,7 +76,22 @@ class UserService extends BaseService {
       .select('-password -refreshToken');
     if (!user) throw new AppError('User not found', 404);
 
-    if (requestingUser.role !== 'SUPER_ADMIN') {
+    const businessId = (
+      requestingUser.businessId?._id ||
+      requestingUser.businessId ||
+      requestingUser.currentBusinessId?._id ||
+      requestingUser.currentBusinessId
+    )?.toString();
+    if (businessId) {
+      const BusinessMembership = require('../models/BusinessMembership');
+      const member = await BusinessMembership.findOne({ businessId, userId: user._id }).lean();
+      if (!member) throw new AppError('Access denied', 403);
+    }
+    const isMultiStore =
+      requestingUser.role === 'BUSINESS_OWNER' ||
+      requestingUser.role === 'SUPER_ADMIN' ||
+      requestingUser.role === 'ADMIN';
+    if (!isMultiStore) {
       const reqStoreId = requestingUser.storeId?._id || requestingUser.storeId;
       const targetStoreId = user.storeId?._id || user.storeId;
       if (String(reqStoreId) !== String(targetStoreId)) {
@@ -131,7 +164,22 @@ class UserService extends BaseService {
     const user = await User.findById(id);
     if (!user) throw new AppError('User not found', 404);
 
-    if (requestingUser.role !== 'SUPER_ADMIN') {
+    const businessId = (
+      requestingUser.businessId?._id ||
+      requestingUser.businessId ||
+      requestingUser.currentBusinessId?._id ||
+      requestingUser.currentBusinessId
+    )?.toString();
+    if (businessId) {
+      const BusinessMembership = require('../models/BusinessMembership');
+      const member = await BusinessMembership.findOne({ businessId, userId: user._id }).lean();
+      if (!member) throw new AppError('Access denied', 403);
+    }
+    const isMultiStore =
+      requestingUser.role === 'BUSINESS_OWNER' ||
+      requestingUser.role === 'SUPER_ADMIN' ||
+      requestingUser.role === 'ADMIN';
+    if (!isMultiStore) {
       const reqStoreId = requestingUser.storeId?._id || requestingUser.storeId;
       const targetStoreId = user.storeId?._id || user.storeId;
       if (String(reqStoreId) !== String(targetStoreId)) {

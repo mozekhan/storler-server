@@ -66,6 +66,40 @@ const transactionSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    priceListId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "PriceList",
+      default: null,
+    },
+    documentDiscountType: {
+      type: String,
+      enum: ["NONE", "PERCENT", "FIXED"],
+      default: "NONE",
+    },
+    documentDiscountValue: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    deliveryFee: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    additionalCharges: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    pricingApprovalId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "PricingApproval",
+      default: null,
+    },
+    pricingSummarySnapshot: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
     totalAmount: {
       type: Number,
       default: 0,

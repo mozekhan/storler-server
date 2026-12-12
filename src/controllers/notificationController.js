@@ -12,7 +12,7 @@ exports.getNotifications = async (req, res) => {
     const { page, limit, read, type } = req.query;
     const result = await NotificationService.getNotifications(
       req.user._id,
-      { page, limit, read, type }
+      { page, limit, read, type, businessId: req.businessId }
     );
 
     res.json({
@@ -54,7 +54,7 @@ exports.markNotificationRead = async (req, res) => {
  */
 exports.markAllNotificationsRead = async (req, res) => {
   try {
-    const result = await NotificationService.markAllAsRead(req.user._id);
+    const result = await NotificationService.markAllAsRead(req.user._id, req.businessId);
 
     res.json({
       success: true,
@@ -73,7 +73,7 @@ exports.markAllNotificationsRead = async (req, res) => {
  */
 exports.getUnreadCount = async (req, res) => {
   try {
-    const count = await NotificationService.getUnreadCount(req.user._id);
+    const count = await NotificationService.getUnreadCount(req.user._id, req.businessId);
 
     res.json({
       success: true,

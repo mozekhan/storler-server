@@ -87,9 +87,31 @@ class CatalogueService {
       stockByProduct.set(key, (stockByProduct.get(key) || 0) + avail);
     }
 
+    // Optional Price List price resolution for wholesale/custom catalogues
+    const listPriceByProduct = new Map();
+    if (filters.priceListId && mongoose.Types.ObjectId.isValid(filters.priceListId) && productIds.length > 0) {
+      const ProductPrice = require('../models/ProductPrice');
+      const listPrices = await ProductPrice.find({
+        businessId,
+        priceListId: filters.priceListId,
+        productId: { $in: productIds },
+        isActive: true,
+        variantSku: '',
+        unitCode: 'BASE',
+      })
+        .select('productId unitPrice')
+        .lean();
+      for (const lp of listPrices) {
+        listPriceByProduct.set(String(lp.productId), Number(lp.unitPrice));
+      }
+    }
+
     const preferEnhanced = options.preferEnhancedImages !== false;
     const mapped = products.map((p) => {
       const stockQty = stockByProduct.get(String(p._id)) || 0;
+      const resolvedUnitPrice = listPriceByProduct.has(String(p._id))
+        ? listPriceByProduct.get(String(p._id))
+        : Number(p.unitPrice || 0);
       const chosenImage = preferEnhanced
         ? (p.enhancedImageUrl && p.activeImageVersion === 'ENHANCED'
             ? p.enhancedImageUrl
@@ -104,7 +126,7 @@ class CatalogueService {
         category: p.category || 'Uncategorized',
         subCategory: p.subCategory || '',
         brand: p.brand || '',
-        unitPrice: Number(p.unitPrice || 0),
+        unitPrice: resolvedUnitPrice,
         costPrice: Number(p.costPrice || 0),
         unitOfMeasure: p.unitOfMeasure || 'each',
         barcode: p.barcode || '',

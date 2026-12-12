@@ -405,9 +405,12 @@ class NotificationService extends BaseService {
    * Get user notifications
    */
   async getNotifications(userId, options = {}) {
-    const { page = 1, limit = 20, read, type } = options;
+    const { page = 1, limit = 20, read, type, businessId } = options;
 
     const query = { userId };
+    if (businessId) {
+      query.$or = [{ businessId }, { businessId: null }];
+    }
     if (read !== undefined) query.read = read;
     if (type) query.type = type;
 
@@ -451,26 +454,29 @@ class NotificationService extends BaseService {
   /**
    * Mark all notifications as read
    */
-  async markAllAsRead(userId) {
-    await Notification.updateMany(
-      { userId, read: false },
-      { read: true, readAt: new Date() }
-    );
+  async markAllAsRead(userId, businessId = null) {
+    const query = { userId, read: false };
+    if (businessId) query.$or = [{ businessId }, { businessId: null }];
+    await Notification.updateMany(query, { read: true, readAt: new Date() });
     return { success: true };
   }
 
   /**
    * Get unread count
    */
-  async getUnreadCount(userId) {
-    return await Notification.countDocuments({ userId, read: false });
+  async getUnreadCount(userId, businessId = null) {
+    const query = { userId, read: false };
+    if (businessId) query.$or = [{ businessId }, { businessId: null }];
+    return await Notification.countDocuments(query);
   }
 
   /**
    * Delete notification
    */
-  async deleteNotification(notificationId, userId) {
-    const notification = await Notification.findOneAndDelete({ _id: notificationId, userId });
+  async deleteNotification(notificationId, userId, businessId = null) {
+    const query = { _id: notificationId, userId };
+    if (businessId) query.$or = [{ businessId }, { businessId: null }];
+    const notification = await Notification.findOneAndDelete(query);
     if (!notification) {
       throw new AppError('Notification not found', 404);
     }
@@ -480,8 +486,10 @@ class NotificationService extends BaseService {
   /**
    * Delete all notifications
    */
-  async deleteAllNotifications(userId) {
-    await Notification.deleteMany({ userId });
+  async deleteAllNotifications(userId, businessId = null) {
+    const query = { userId };
+    if (businessId) query.$or = [{ businessId }, { businessId: null }];
+    await Notification.deleteMany(query);
     return { success: true };
   }
 }

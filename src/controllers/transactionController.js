@@ -71,7 +71,16 @@ exports.getTransactionQRs = async (req, res) => {
  */
 exports.createTransactionWithItems = async (req, res) => {
   try {
-    const { items, storeId } = req.body;
+    const {
+      items,
+      storeId,
+      customerId,
+      priceListId,
+      documentDiscount,
+      deliveryFee,
+      additionalCharges,
+      approvalToken,
+    } = req.body;
 
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({
@@ -100,7 +109,16 @@ exports.createTransactionWithItems = async (req, res) => {
       targetStoreId,
       items,
       req.ip,
-      req.headers['user-agent']
+      req.headers['user-agent'],
+      {
+        customerId: customerId || null,
+        priceListId: priceListId || null,
+        documentDiscount: documentDiscount || null,
+        deliveryFee: deliveryFee || 0,
+        additionalCharges: additionalCharges || 0,
+        approvalToken: approvalToken || null,
+        user: req.user,
+      }
     );
 
     // Socket: notify the store

@@ -15,6 +15,7 @@ router.post('/credit', rbacMiddleware([Permissions.CUSTOMER_MANAGE, Permissions.
 router.post('/credit/:id/repay', rbacMiddleware([Permissions.PAYMENT_PROCESS, Permissions.CUSTOMER_MANAGE]), ctrl.repayCredit);
 
 router.get('/', rbacMiddleware([Permissions.CUSTOMER_READ, Permissions.TRANSACTION_CREATE]), ctrl.listCustomers);
+router.get('/:id', rbacMiddleware([Permissions.CUSTOMER_READ, Permissions.TRANSACTION_CREATE]), ctrl.getCustomerById);
 router.post('/', rbacMiddleware([Permissions.CUSTOMER_MANAGE, Permissions.TRANSACTION_CREATE]), checkLimit('customers'), ctrl.createCustomer);
 router.patch('/:id', rbacMiddleware([Permissions.CUSTOMER_MANAGE]), ctrl.updateCustomer);
 

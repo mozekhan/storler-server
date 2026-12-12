@@ -31,49 +31,100 @@ class InventoryService extends BaseService {
   }
 
   /**
-   * Reserve stock
+   * Reserve stock atomically to prevent concurrent overselling races
    */
   async reserveStock(productId, storeId, quantity) {
-    const inventory = await Inventory.findOne({ productId, storeId });
-    if (!inventory) {
-      throw new AppError("Product not found in inventory", 404);
+    const qty = Number(quantity);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      throw new AppError("Quantity to reserve must be greater than zero", 400);
     }
 
-    const available = inventory.quantity - inventory.reservedQuantity;
-    if (available < quantity) {
+    const updated = await Inventory.findOneAndUpdate(
+      {
+        productId,
+        storeId,
+        $expr: {
+          $gte: [{ $subtract: ["$quantity", { $ifNull: ["$reservedQuantity", 0] }] }, qty],
+        },
+      },
+      { $inc: { reservedQuantity: qty } },
+      { new: true },
+    );
+
+    if (!updated) {
+      const existing = await Inventory.findOne({ productId, storeId }).lean();
+      if (!existing) {
+        throw new AppError("Product not found in inventory", 404);
+      }
+      const available = (existing.quantity || 0) - (existing.reservedQuantity || 0);
       throw new AppError(
         `Insufficient stock to reserve. Available: ${available}`,
         400,
       );
     }
 
-    inventory.reservedQuantity += quantity;
-    await inventory.save();
-
-    return inventory;
+    return updated;
   }
 
   /**
-   * Release stock (deduct from inventory)
+   * Release previously reserved stock (compensating rollback on transaction failure)
+   */
+  async releaseReservedStock(productId, storeId, quantity) {
+    const qty = Number(quantity);
+    if (!Number.isFinite(qty) || qty <= 0) return null;
+
+    return Inventory.findOneAndUpdate(
+      { productId, storeId },
+      [
+        {
+          $set: {
+            reservedQuantity: {
+              $max: [0, { $subtract: [{ $ifNull: ["$reservedQuantity", 0] }, qty] }],
+            },
+          },
+        },
+      ],
+      { new: true },
+    );
+  }
+
+  /**
+   * Release stock atomically (deduct from inventory)
    */
   async releaseStock(productId, storeId, quantity) {
-    const inventory = await Inventory.findOne({ productId, storeId });
-    if (!inventory) {
-      throw new AppError("Product not found in inventory", 404);
+    const qty = Number(quantity);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      throw new AppError("Quantity to release must be greater than zero", 400);
     }
 
-    if (inventory.quantity < quantity) {
+    const existing = await Inventory.findOne({ productId, storeId }).lean();
+    if (!existing) {
+      throw new AppError("Product not found in inventory", 404);
+    }
+    const beforeQuantity = existing.quantity || 0;
+
+    const inventory = await Inventory.findOneAndUpdate(
+      { productId, storeId, quantity: { $gte: qty } },
+      [
+        {
+          $set: {
+            quantity: { $subtract: ["$quantity", qty] },
+            reservedQuantity: {
+              $max: [0, { $subtract: [{ $ifNull: ["$reservedQuantity", 0] }, qty] }],
+            },
+            lastSoldAt: new Date(),
+          },
+        },
+      ],
+      { new: true },
+    );
+
+    if (!inventory) {
       throw new AppError(
-        `Insufficient stock to release. Available: ${inventory.quantity}`,
+        `Insufficient stock to release. Available: ${beforeQuantity}`,
         400,
       );
     }
-
-    const beforeQuantity = inventory.quantity;
-    inventory.quantity -= quantity;
-    inventory.reservedQuantity = Math.max(0, inventory.reservedQuantity - quantity);
-    inventory.lastSoldAt = new Date();
-    await inventory.save();
 
     const product = await Product.findById(productId);
     const unitCost = inventory.averageCost || product?.costPrice || 0;

@@ -68,6 +68,7 @@ router.post(
 // Validate any QR (generic)
 router.post(
   "/validate-qr",
+  rbacMiddleware(["transaction:read:own", "transaction:read:all", "inventory:release"]),
   rateLimiters.scan,
   transactionController.validateQR,
 );
