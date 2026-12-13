@@ -84,6 +84,14 @@ const userSchema = new mongoose.Schema(
     twoFactorSecret: String,
     lastLogin: Date,
     refreshToken: String,
+    resetPasswordToken: {
+      type: String,
+      select: false,
+    },
+    resetPasswordExpiry: {
+      type: Date,
+      select: false,
+    },
     createdAt: {
       type: Date,
       default: Date.now,

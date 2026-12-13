@@ -190,27 +190,22 @@ class AuthService extends BaseService {
   }
 
   /**
-   * Request password reset
+   * Request password reset (hashes token in DB and dispatches reset link via Resend)
    */
-    async resetPassword(email, ip, userAgent) {
-    const user = await User.findOne({ email });
+  async resetPassword(email, ip, userAgent) {
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    if (!normalizedEmail) return {};
+    const user = await User.findOne({ email: normalizedEmail });
 
-    // ✅ Round 5 #5 / 8 #11: do NOT return the reset token to the caller
-    // and do NOT reveal whether the email exists (account enumeration).
-    // Always resolve the same way. Email delivery is deferred to Phase 3
-    // (mail provider integration); the token is logged to the audit trail
-    // only when NODE_ENV !== 'production', for local testing.
+    // Never reveal whether the email exists (anti-enumeration)
     if (user) {
-      const resetToken = crypto.randomBytes(32).toString('hex');
-      const resetExpiry = new Date(Date.now() + 3600000);
+      const rawToken = crypto.randomBytes(32).toString('hex');
+      const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+      const resetExpiry = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
 
-      // These fields don't exist on the current User schema — guarded
-      // so the write is a no-op until Phase 2 adds them.
-      if (User.schema.path('resetPasswordToken')) {
-        user.resetPasswordToken = resetToken;
-        user.resetPasswordExpiry = resetExpiry;
-        await user.save();
-      }
+      user.resetPasswordToken = tokenHash;
+      user.resetPasswordExpiry = resetExpiry;
+      await user.save();
 
       await this.auditLog(
         user._id,
@@ -222,13 +217,65 @@ class AuthService extends BaseService {
         { metadata: { ipAddress: ip, userAgent, action: 'Password reset requested' } }
       );
 
+      // Dispatch password reset email via Resend (non-blocking)
+      try {
+        const publicBase = (process.env.APP_PUBLIC_URL || 'https://storler.com').replace(/\/$/, '');
+        const resetLink = `${publicBase}/reset-password?token=${rawToken}`;
+        const ResendEmailAdapter = require('./resendEmailAdapter');
+        if (ResendEmailAdapter && typeof ResendEmailAdapter.sendEmail === 'function') {
+          await ResendEmailAdapter.sendEmail({
+            to: user.email,
+            subject: 'Reset your Storler password',
+            html: `<p>Hi ${user.firstName || 'there'},</p><p>We received a request to reset your Storler password. Click the link below within 1 hour to set a new password:</p><p><a href="${resetLink}">${resetLink}</a></p><p>If you did not request this, you can safely ignore this email.</p>`,
+            text: `Reset your Storler password within 1 hour: ${resetLink}`,
+          }).catch(() => {});
+        }
+      } catch (_) {}
+
       if (process.env.NODE_ENV !== 'production') {
-        // Dev-only: log so you can test the reset flow locally.
-        console.log(`[AuthService.resetPassword] Dev token for ${email}: ${resetToken}`);
+        console.log(`[AuthService.resetPassword] Dev token for ${normalizedEmail}: ${rawToken}`);
       }
     }
 
     return {};
+  }
+
+  /**
+   * Confirm password reset using single-use token
+   */
+  async confirmResetPassword(token, newPassword, ip, userAgent) {
+    const rawToken = String(token || '').trim();
+    if (!rawToken || !newPassword || String(newPassword).length < 8) {
+      throw new AppError('Valid reset token and a new password (min 8 characters) are required.', 400);
+    }
+
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const user = await User.findOne({
+      resetPasswordToken: tokenHash,
+      resetPasswordExpiry: { $gt: new Date() },
+    }).select('+resetPasswordToken +resetPasswordExpiry');
+
+    if (!user) {
+      throw new AppError('Invalid or expired password reset token.', 400);
+    }
+
+    user.password = newPassword;
+    user.resetPasswordToken = undefined;
+    user.resetPasswordExpiry = undefined;
+    user.refreshToken = null; // Invalidate active sessions
+    await user.save();
+
+    await this.auditLog(
+      user._id,
+      null,
+      'UPDATE',
+      'User',
+      user._id,
+      user.storeId,
+      { metadata: { ipAddress: ip, userAgent, action: 'Password reset completed' } }
+    );
+
+    return { success: true };
   }
 }
 

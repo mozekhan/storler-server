@@ -11,14 +11,21 @@ const { Server } = require('socket.io');
 require('dotenv').config();
 
 const securityConfig = require('./config/security');
+const { errorHandler } = require('./middleware/errorHandler');
 
 const app = express();
+app.set('trust proxy', 1);
+
 const httpServer = createServer(app);
+const parsedSocketOrigins = (process.env.CORS_ORIGIN || '')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
 const io = new Server(httpServer, {
   cors: {
-    origin: process.env.CORS_ORIGIN,
-    credentials: true
-  }
+    origin: parsedSocketOrigins.length > 0 ? parsedSocketOrigins : false,
+    credentials: true,
+  },
 });
 app.set('io', io);
 global.__storlerIO = io;
@@ -78,12 +85,12 @@ connectDB();
 
 // Proactive subscription expiration & renewal reminder sweep (every 6 hours)
 const SubscriptionService = require('./services/subscriptionService');
-setTimeout(() => {
+const startupSweepTimer = setTimeout(() => {
   SubscriptionService.runExpirationSweep().catch((err) =>
     console.error('[SubscriptionSweep] startup run failed:', err.message),
   );
 }, 15000);
-setInterval(() => {
+const scheduledSweepTimer = setInterval(() => {
   SubscriptionService.runExpirationSweep().catch((err) =>
     console.error('[SubscriptionSweep] scheduled run failed:', err.message),
   );
@@ -91,7 +98,7 @@ setInterval(() => {
 
 // Start reliable notification outbox & scheduled campaign worker
 const { startNotificationWorker } = require('./services/notificationWorker');
-startNotificationWorker({ intervalMs: 30000 });
+const notificationWorkerHandle = startNotificationWorker({ intervalMs: 30000 });
 
 // Routes
 const routes = require('./routes');
@@ -115,15 +122,16 @@ io.on('connection', (socket) => {
         socket.join(`business-${decoded.businessId}`);
       }
     } catch (_) {
-      // Check Platform Admin JWT secret if configured
-      try {
-        const pSecret = process.env.PLATFORM_JWT_SECRET || process.env.JWT_SECRET;
-        const pDecoded = jwt.verify(token, pSecret);
-        if (pDecoded?.adminId || pDecoded?.scope === 'platform') {
-          socket.data.adminId = String(pDecoded.adminId || pDecoded.id || '');
-          socket.join('platform-admins');
-        }
-      } catch (_ignored) {}
+      // Check Platform Admin JWT secret strictly (never fall back to business JWT_SECRET)
+      if (process.env.PLATFORM_JWT_SECRET) {
+        try {
+          const pDecoded = jwt.verify(token, process.env.PLATFORM_JWT_SECRET);
+          if (pDecoded?.scope === 'platform' && (pDecoded?.adminId || pDecoded?.id)) {
+            socket.data.adminId = String(pDecoded.adminId || pDecoded.id);
+            socket.join('platform-admins');
+          }
+        } catch (_ignored) {}
+      }
     }
   }
 
@@ -164,18 +172,50 @@ io.on('connection', (socket) => {
   socket.on('disconnect', () => {});
 });
 
-// Global error handler
-app.use((err, req, res, next) => {
-  console.error(err.stack);
-  res.status(err.status || 500).json({
-    success: false,
-    message: err.message || 'Internal server error'
-  });
-});
+// Hardened global error handler (hides internal stack/messages in production)
+app.use(errorHandler);
 
 const PORT = process.env.PORT || 5000;
 httpServer.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
 });
+
+// Graceful shutdown for zero-downtime deploys (Render, Docker, Kubernetes)
+let shuttingDown = false;
+async function gracefulShutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[Server] Received ${signal}. Starting graceful shutdown...`);
+  clearTimeout(startupSweepTimer);
+  clearInterval(scheduledSweepTimer);
+  try {
+    if (notificationWorkerHandle && typeof notificationWorkerHandle.stop === 'function') {
+      notificationWorkerHandle.stop();
+    } else if (notificationWorkerHandle) {
+      clearInterval(notificationWorkerHandle);
+    }
+  } catch (_) {}
+
+  const forceExit = setTimeout(() => {
+    console.error('[Server] Forced exit after shutdown timeout');
+    process.exit(1);
+  }, 10000);
+  forceExit.unref();
+
+  try {
+    io.close();
+  } catch (_) {}
+
+  httpServer.close(async () => {
+    try {
+      await mongoose.connection.close(false);
+    } catch (_) {}
+    console.log('[Server] Shutdown complete.');
+    process.exit(0);
+  });
+}
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 
 module.exports = { app, io };

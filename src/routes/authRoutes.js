@@ -11,6 +11,7 @@ router.post('/logout', protect, authController.logout);
 router.get('/me', protect, authController.getCurrentUser);
 router.put('/change-password', protect, authController.changePassword);
 router.post('/reset-password', rateLimiters.auth, authController.resetPassword);
+router.post('/confirm-reset-password', rateLimiters.auth, authController.confirmResetPassword);
 
 
 module.exports = router;

@@ -198,10 +198,23 @@ test('Quantity tier fallback on BASE unit scales fixed tier unitPrice by convers
   assert.equal(res.items[0].baseUnitQuantity, 120);
 });
 
-test('InventoryService exposes atomic releaseReservedStock for transaction rollback', () => {
+test('InventoryService exposes atomic releaseReservedStock for transaction rollback and uses updatePipeline: true', () => {
   assert.equal(typeof InventoryService.reserveStock, 'function');
   assert.equal(typeof InventoryService.releaseReservedStock, 'function');
   assert.equal(typeof InventoryService.releaseStock, 'function');
+  const invSrc = fs.readFileSync(
+    path.join(__dirname, '../src/services/inventoryService.js'),
+    'utf8',
+  );
+  const matches = invSrc.match(/updatePipeline:\s*true/g) || [];
+  assert.equal(matches.length, 2, 'Both pipeline findOneAndUpdate calls must pass updatePipeline: true');
+  const Inventory = require('../src/models/Inventory');
+  const q = Inventory.findOneAndUpdate(
+    { productId: '507f1f77bcf86cd799439011', storeId: '507f1f77bcf86cd799439012', quantity: { $gte: 1 } },
+    [{ $set: { quantity: { $subtract: ['$quantity', 1] } } }],
+    { new: true, updatePipeline: true },
+  );
+  assert.equal(Array.isArray(q.getUpdate()), true);
 });
 
 test('Pricing routes enforce requireFeature(customPricing) on advanced pricing management endpoints', () => {

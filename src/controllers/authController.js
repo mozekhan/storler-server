@@ -440,3 +440,27 @@ exports.resetPassword = async (req, res) => {
     });
   }
 };
+
+/**
+ * Confirm password reset with token
+ */
+exports.confirmResetPassword = async (req, res) => {
+  try {
+    const { token, newPassword } = req.body || {};
+    await AuthService.confirmResetPassword(
+      token,
+      newPassword,
+      req.ip,
+      req.headers['user-agent']
+    );
+    res.json({
+      success: true,
+      message: 'Password has been reset successfully. You can now sign in.',
+    });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};

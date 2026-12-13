@@ -112,9 +112,17 @@ class RevenueCatProvider {
    * RevenueCat retries webhooks up to 3x, and can send duplicates.
    */
   async handleWebhook(payload, headers) {
-    // Verify webhook signature
-    const authHeader = headers['authorization'];
-    if (!RC_WEBHOOK_SECRET || authHeader !== RC_WEBHOOK_SECRET) {
+    // Verify webhook signature using constant-time comparison
+    const authHeader = String(headers['authorization'] || '');
+    const secret = String(RC_WEBHOOK_SECRET || '');
+    const crypto = require('crypto');
+    const aBuf = Buffer.from(authHeader, 'utf8');
+    const bBuf = Buffer.from(secret, 'utf8');
+    const validSig =
+      secret.length > 0 &&
+      aBuf.length === bBuf.length &&
+      crypto.timingSafeEqual(aBuf, bBuf);
+    if (!validSig) {
       throw new AppError('Invalid webhook signature', 401, 'INVALID_SIGNATURE');
     }
 

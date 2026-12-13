@@ -84,7 +84,7 @@ class InventoryService extends BaseService {
           },
         },
       ],
-      { new: true },
+      { new: true, updatePipeline: true },
     );
   }
 
@@ -116,7 +116,7 @@ class InventoryService extends BaseService {
           },
         },
       ],
-      { new: true },
+      { new: true, updatePipeline: true },
     );
 
     if (!inventory) {
