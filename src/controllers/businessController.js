@@ -39,8 +39,18 @@ exports.createBusiness = async (req, res) => {
         return res.status(403).json({
           success: false,
           code: 'LIMIT_EXCEEDED',
+          category: 'SUBSCRIPTION',
           error: 'LIMIT_EXCEEDED',
           message: `Your current plan allows up to ${maxAllowed} business${maxAllowed === 1 ? '' : 'es'}. Upgrade to Enterprise to create multiple businesses.`,
+          details: {
+            limitKey: 'businesses',
+            limitLabel: 'Businesses',
+            currentUsage: ownedBusinesses.length,
+            limit: maxAllowed,
+            requiredPlan: 'ENTERPRISE',
+            upgradeRequired: true,
+          },
+          requestId: req.requestId || null,
         });
       }
     }
@@ -199,7 +209,7 @@ exports.completeOnboarding = async (req, res) => {
  *
  * Both delegate to StoreService.createStore.
  */
-exports.createStore = async (req, res) => {
+exports.createStore = async (req, res, next) => {
   try {
     const businessId = req.params.id;
 
@@ -249,23 +259,35 @@ exports.createStore = async (req, res) => {
       }
     }
     
-    // ✅ Round 24: advance user's onboarding progress to store_created
+    // Advance user & business onboarding progress to completed once first store is created
     try {
+      const Business = require('../models/Business');
       const user = await User.findById(req.user._id);
       if (user && user.onboardingStep !== 'completed') {
-        user.onboardingStep = 'store_created';
+        user.onboardingStep = 'completed';
         await user.save();
       }
+      await Business.updateOne(
+        { _id: businessId, onboardingStep: { $ne: 'completed' } },
+        { $set: { onboardingStep: 'completed' } },
+      );
     } catch (err) {
       console.warn('[createStore] user onboarding update failed:', err.message);
     }
 
     res.status(201).json({ success: true, data: store });
   } catch (error) {
-    res.status(error.statusCode || 500).json({
-      success: false,
-      message: error.message,
-      error: error.errorCode,
-    });
+    if (error.isOperational || error.errorCode === 'LIMIT_EXCEEDED') {
+      return res.status(error.statusCode || 403).json({
+        success: false,
+        code: error.errorCode || null,
+        category: error.category || (error.errorCode === 'LIMIT_EXCEEDED' ? 'SUBSCRIPTION' : 'BUSINESS_LOGIC'),
+        error: error.errorCode || error.message,
+        message: error.message,
+        ...(error.details ? { details: error.details } : {}),
+        requestId: req.requestId || null,
+      });
+    }
+    return next(error);
   }
 };

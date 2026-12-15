@@ -42,7 +42,7 @@ exports.getSignedUploadParams = async (req, res) => {
   }
 };
 
-exports.uploadAndProcess = async (req, res) => {
+exports.uploadAndProcess = async (req, res, next) => {
   try {
     const {
       productId,
@@ -74,11 +74,11 @@ exports.uploadAndProcess = async (req, res) => {
 
     res.status(201).json({ success: true, data: result });
   } catch (err) {
-    res.status(err.statusCode || 500).json({ success: false, error: err.errorCode, message: err.message });
+    return next(err);
   }
 };
 
-exports.reprocess = async (req, res) => {
+exports.reprocess = async (req, res, next) => {
   try {
     const { productId, jobId, style = 'AUTO STUDIO', category = null } = req.body || {};
     const job = await AIProductStudioService.reprocess({
@@ -91,7 +91,7 @@ exports.reprocess = async (req, res) => {
     });
     res.status(202).json({ success: true, data: job });
   } catch (err) {
-    res.status(err.statusCode || 500).json({ success: false, error: err.errorCode, message: err.message });
+    return next(err);
   }
 };
 

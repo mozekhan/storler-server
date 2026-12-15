@@ -19,9 +19,16 @@ module.exports = async function enterpriseGate(req, res, next) {
     if (!entitlement.isActive) {
       return denyWithDiagnostic(res, {
         status: 403,
-        code: AUTH_DENIAL_CODES.SUBSCRIPTION_INACTIVE,
-        message: entitlement.reason || 'Active subscription required',
+        code: entitlement.errorCode || AUTH_DENIAL_CODES.SUBSCRIPTION_INACTIVE,
+        message: entitlement.reason || 'An active subscription is required to access the Enterprise Web Dashboard.',
         req,
+        publicDetails: {
+          featureKey: 'enterpriseDashboard',
+          currentPlan: entitlement.planCode || 'FREE',
+          requiredPlan: 'ENTERPRISE',
+          subscriptionStatus: entitlement.status || 'EXPIRED',
+          upgradeRequired: true,
+        },
       });
     }
 
@@ -33,6 +40,13 @@ module.exports = async function enterpriseGate(req, res, next) {
           'The Enterprise Web Dashboard requires an active Enterprise subscription. Upgrade your plan to access this feature.',
         req,
         details: { planCode: entitlement.planCode, provider: entitlement.provider },
+        publicDetails: {
+          featureKey: 'enterpriseDashboard',
+          featureLabel: 'Enterprise Web Portal',
+          currentPlan: entitlement.planCode || 'FREE',
+          requiredPlan: 'ENTERPRISE',
+          upgradeRequired: true,
+        },
       });
     }
 
@@ -57,10 +71,6 @@ module.exports = async function enterpriseGate(req, res, next) {
     req.entitlement = entitlement;
     return next();
   } catch (error) {
-    console.error('[enterpriseGate] error:', error);
-    return res.status(error.statusCode || 500).json({
-      success: false,
-      message: error.message,
-    });
+    return next(error);
   }
 };

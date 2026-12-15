@@ -6,17 +6,41 @@ const AUTH_DENIAL_CODES = {
   STORE_ACCESS_DENIED: 'STORE_ACCESS_DENIED',
   MISSING_PERMISSION: 'MISSING_PERMISSION',
   SUBSCRIPTION_INACTIVE: 'SUBSCRIPTION_INACTIVE',
+  SUBSCRIPTION_EXPIRED: 'SUBSCRIPTION_EXPIRED',
+  NO_SUBSCRIPTION: 'NO_SUBSCRIPTION',
   FEATURE_NOT_INCLUDED: 'FEATURE_NOT_INCLUDED',
+  LIMIT_EXCEEDED: 'LIMIT_EXCEEDED',
   BUSINESS_CONTEXT_MISSING: 'BUSINESS_CONTEXT_MISSING',
 };
 
+const SUBSCRIPTION_CODES = new Set([
+  AUTH_DENIAL_CODES.SUBSCRIPTION_INACTIVE,
+  AUTH_DENIAL_CODES.SUBSCRIPTION_EXPIRED,
+  AUTH_DENIAL_CODES.NO_SUBSCRIPTION,
+  AUTH_DENIAL_CODES.FEATURE_NOT_INCLUDED,
+  AUTH_DENIAL_CODES.LIMIT_EXCEEDED,
+  'FEATURE_NOT_AVAILABLE',
+  'PLAN_UPGRADE_REQUIRED',
+  'QUOTA_EXCEEDED',
+]);
+
 /**
  * Logs structured internal authorization failure telemetry and sends a safe
- * structured JSON error response without exposing internal role/tenant internals.
+ * structured JSON error response.
+ * `details` is logged server-side only; `publicDetails` (optional) is returned
+ * to the client for safe UI rendering (e.g., requiredPlan, currentUsage, limit).
  */
-function denyWithDiagnostic(res, { status = 403, code, message, req, details = {} }) {
+function denyWithDiagnostic(
+  res,
+  { status = 403, code, message, req, details = {}, publicDetails = null },
+) {
+  const requestId = req?.requestId || null;
+  const category = SUBSCRIPTION_CODES.has(code) ? 'SUBSCRIPTION' : 'AUTHORIZATION';
+
   logger.warn('Authorization denied', {
+    requestId,
     reasonCode: code,
+    category,
     status,
     method: req?.method,
     path: req?.originalUrl,
@@ -32,12 +56,16 @@ function denyWithDiagnostic(res, { status = 403, code, message, req, details = {
   return res.status(status).json({
     success: false,
     code,
+    category,
     error: code,
     message,
+    ...(publicDetails ? { details: publicDetails } : {}),
+    requestId,
   });
 }
 
 module.exports = {
   AUTH_DENIAL_CODES,
+  SUBSCRIPTION_CODES,
   denyWithDiagnostic,
 };

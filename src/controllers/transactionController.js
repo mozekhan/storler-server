@@ -32,9 +32,15 @@ exports.getTransactions = async (req, res) => {
  */
 exports.getTransactionById = async (req, res) => {
   try {
+    const baseUser = req.user?.toObject ? req.user.toObject() : { ...req.user };
+    const ctxUser = {
+      ...baseUser,
+      businessId: req.businessId || baseUser.businessId,
+      activeStoreId: req.activeStoreId || baseUser.activeStoreId,
+    };
     const transaction = await TransactionService.getTransactionById(
       req.params.id,
-      req.user
+      ctxUser
     );
     res.json({ success: true, data: { transaction } });
   } catch (error) {
@@ -51,9 +57,15 @@ exports.getTransactionById = async (req, res) => {
  */
 exports.getTransactionQRs = async (req, res) => {
   try {
+    const baseUser = req.user?.toObject ? req.user.toObject() : { ...req.user };
+    const ctxUser = {
+      ...baseUser,
+      businessId: req.businessId || baseUser.businessId,
+      activeStoreId: req.activeStoreId || baseUser.activeStoreId,
+    };
     const qrs = await TransactionService.getTransactionQRs(
       req.params.id,
-      req.user
+      ctxUser
     );
     res.json({ success: true, data: qrs });
   } catch (error) {
@@ -232,7 +244,8 @@ exports.scanSalesQR = async (req, res) => {
       qrData,
       req.user._id,
       req.ip,
-      req.headers['user-agent']
+      req.headers['user-agent'],
+      { businessId: req.businessId, user: req.user }
     );
 
     res.json({ success: true, data: result });
@@ -263,7 +276,8 @@ exports.scanPaymentQR = async (req, res) => {
       qrData,
       req.user._id,
       req.ip,
-      req.headers['user-agent']
+      req.headers['user-agent'],
+      { businessId: req.businessId, user: req.user }
     );
 
     res.json({ success: true, data: result });
@@ -294,7 +308,8 @@ exports.scanReleaseQR = async (req, res) => {
       qrData,
       req.user._id,
       req.ip,
-      req.headers['user-agent']
+      req.headers['user-agent'],
+      { businessId: req.businessId, user: req.user }
     );
 
     res.json({ success: true, data: result });
@@ -340,9 +355,15 @@ exports.validateQR = async (req, res) => {
       });
     }
 
+    const baseUser = req.user?.toObject ? req.user.toObject() : { ...req.user };
+    const ctxUser = {
+      ...baseUser,
+      businessId: req.businessId || baseUser.businessId,
+      activeStoreId: req.activeStoreId || baseUser.activeStoreId,
+    };
     const result = await TransactionService.validateQRAndGetAction(
       qrData,
-      req.user
+      ctxUser
     );
 
     // Preserve the service's isValid flag in the HTTP status
@@ -395,7 +416,8 @@ exports.processPayment = async (req, res) => {
       Number(amountPaid),
       { reference, ...(details || {}) },
       req.ip,
-      req.headers['user-agent']
+      req.headers['user-agent'],
+      req.businessId
     );
 
     const io = req.app.get('io');
@@ -440,7 +462,8 @@ exports.releaseStock = async (req, res) => {
       req.user._id,
       releasedItems,
       req.ip,
-      req.headers['user-agent']
+      req.headers['user-agent'],
+      req.businessId
     );
 
     const io = req.app.get('io');

@@ -169,6 +169,71 @@ exports.register = async (req, res) => {
 };
 
 /**
+ * Auto-heal onboardingStep for users who already own/belong to a Business AND have >= 1 Store
+ * (fixes accounts created via public website before complete-onboarding was unified).
+ */
+async function reconcileOnboardingState(userDoc) {
+  if (!userDoc) return userDoc;
+  try {
+    const Business = require('../models/Business');
+    const BusinessMembership = require('../models/BusinessMembership');
+    const Store = require('../models/Store');
+
+    let bizId = userDoc.currentBusinessId || null;
+    if (!bizId) {
+      const membership = await BusinessMembership.findOne({
+        userId: userDoc._id,
+        status: 'ACTIVE',
+      }).lean();
+      if (membership?.businessId) {
+        bizId = membership.businessId;
+      } else {
+        const ownedBiz = await Business.findOne({ ownerId: userDoc._id }).select('_id').lean();
+        if (ownedBiz?._id) bizId = ownedBiz._id;
+      }
+    }
+
+    if (!bizId) return userDoc;
+
+    const firstStore = await Store.findOne({ businessId: bizId, isActive: { $ne: false } })
+      .select('_id')
+      .lean();
+
+    let dirty = false;
+    if (!userDoc.currentBusinessId) {
+      userDoc.currentBusinessId = bizId;
+      dirty = true;
+    }
+    if (firstStore?._id) {
+      if (!userDoc.storeId) {
+        userDoc.storeId = firstStore._id;
+        dirty = true;
+      }
+      if (!userDoc.currentStoreId) {
+        userDoc.currentStoreId = firstStore._id;
+        dirty = true;
+      }
+      if (userDoc.onboardingStep !== 'completed') {
+        userDoc.onboardingStep = 'completed';
+        dirty = true;
+      }
+      await Business.updateOne(
+        { _id: bizId, onboardingStep: { $ne: 'completed' } },
+        { $set: { onboardingStep: 'completed' } },
+      );
+    } else if (userDoc.onboardingStep === 'registered') {
+      userDoc.onboardingStep = 'business_created';
+      dirty = true;
+    }
+
+    if (dirty) await userDoc.save();
+  } catch (err) {
+    console.warn('[reconcileOnboardingState] warning:', err.message);
+  }
+  return userDoc;
+}
+
+/**
  * Login user - ENHANCED with store context
  */
 exports.login = async (req, res) => {
@@ -181,7 +246,7 @@ exports.login = async (req, res) => {
       req.headers['user-agent']
     );
 
-    // Set currentStoreId if not set
+    // Set currentStoreId & reconcile onboarding state if user already has business + store
     const user = await User.findById(result.user._id);
     if (user && !user.currentStoreId && user.storeId) {
       user.currentStoreId = user.storeId;
@@ -190,6 +255,7 @@ exports.login = async (req, res) => {
       user.currentStoreId = user.assignedStores[0];
       await user.save();
     }
+    await reconcileOnboardingState(user);
 
     // Populate store info in response
     const populatedUser = await User.findById(result.user._id)
@@ -361,18 +427,29 @@ exports.logout = async (req, res) => {
  */
 exports.getCurrentUser = async (req, res) => {
   try {
+    if (req.user && req.user.onboardingStep !== 'completed') {
+      const freshUser = await User.findById(req.user._id);
+      if (freshUser) {
+        await reconcileOnboardingState(freshUser);
+        req.user.onboardingStep = freshUser.onboardingStep;
+        req.user.currentBusinessId = freshUser.currentBusinessId;
+        req.user.storeId = req.user.storeId || freshUser.storeId;
+        req.user.currentStoreId = req.user.currentStoreId || freshUser.currentStoreId;
+      }
+    }
+
     const {
       _id, firstName, lastName, email, phone, role,
-      storeId, currentStoreId, assignedStores,
-      permissions, activeStoreId, isActive, lastLogin, createdAt,
+      storeId, currentStoreId, currentBusinessId, assignedStores,
+      onboardingStep, permissions, activeStoreId, isActive, lastLogin, createdAt,
     } = req.user;
 
     res.json({
       success: true,
       data: {
         _id, firstName, lastName, email, phone, role,
-        storeId, currentStoreId, assignedStores,
-        permissions, activeStoreId, isActive, lastLogin, createdAt,
+        storeId, currentStoreId, currentBusinessId, assignedStores,
+        onboardingStep, permissions, activeStoreId, isActive, lastLogin, createdAt,
       },
     });
   } catch (error) {

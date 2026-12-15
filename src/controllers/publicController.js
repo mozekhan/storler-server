@@ -8,22 +8,30 @@ const QuotationService = require('../services/quotationService');
 const QuotationPdfService = require('../services/quotationPdfService');
 const Quotation = require('../models/Quotation');
 
+const {
+  FEATURE_METADATA,
+  LIMIT_METADATA,
+  getNormalizedPublicPlans,
+} = require('../utils/featureCatalog');
+
 /**
  * GET /api/public/plans
  * Publicly list active & public subscription plans for the marketing website.
  */
-exports.getPublicPlans = async (req, res) => {
+exports.getPublicPlans = async (req, res, next) => {
   try {
-    const plans = await Plan.find({ isActive: true, isPublic: true })
-      .sort({ sortOrder: 1, priceNGN: 1 })
-      .lean();
+    const plans = await getNormalizedPublicPlans();
 
     res.json({
       success: true,
       data: plans,
+      catalog: {
+        features: FEATURE_METADATA,
+        limits: LIMIT_METADATA,
+      },
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    return next(error);
   }
 };
 

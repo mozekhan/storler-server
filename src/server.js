@@ -32,6 +32,7 @@ global.__storlerIO = io;
 
 // Middleware
 app.use(helmet());
+app.use(require('./middleware/requestId'));
 app.use(cors(securityConfig.getCorsConfig()));
 // app.use(cors({
 //   origin: process.env.CORS_ORIGIN,

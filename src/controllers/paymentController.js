@@ -113,6 +113,7 @@ exports.processPayment = async (req, res) => {
       },
       req.ip,
       req.headers["user-agent"],
+      req.businessId,
     );
 
     // Emit socket event
@@ -158,6 +159,7 @@ exports.refundPayment = async (req, res) => {
       reason,
       req.ip,
       req.headers["user-agent"],
+      req.businessId,
     );
 
     res.json({
@@ -179,15 +181,17 @@ exports.refundPayment = async (req, res) => {
 exports.getPaymentsByTransaction = async (req, res) => {
   try {
     const { transactionId } = req.params;
-    const payments =
-      await PaymentService.getPaymentsByTransaction(transactionId);
+    const payments = await PaymentService.getPaymentsByTransaction(
+      transactionId,
+      req.businessId,
+    );
 
     res.json({
       success: true,
       data: payments,
     });
   } catch (error) {
-    res.status(500).json({
+    res.status(error.statusCode || 500).json({
       success: false,
       message: error.message,
     });

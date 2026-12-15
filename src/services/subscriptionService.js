@@ -331,17 +331,48 @@ class SubscriptionService {
   async checkLimit(businessId, limitKey, increment = 1) {
     const ent = await this.resolveBusinessEntitlements(businessId);
     if (!ent.isActive) {
-      throw new AppError(ent.reason || 'Active subscription required', 403, ent.errorCode || 'SUBSCRIPTION_INACTIVE');
+      throw new AppError(
+        ent.reason || 'Your subscription is inactive. Please renew your plan to continue.',
+        403,
+        ent.errorCode || 'SUBSCRIPTION_INACTIVE',
+        {
+          limitKey,
+          currentPlan: ent.planCode || 'FREE',
+          subscriptionStatus: ent.status || 'EXPIRED',
+          upgradeRequired: true,
+        },
+        'SUBSCRIPTION',
+      );
     }
     const limit = ent.getLimit(limitKey);
     if (limit === -1) return; // unlimited
 
     const usage = await this.getUsage(businessId, limitKey);
     if (usage + increment > limit) {
+      const {
+        LIMIT_METADATA,
+        getNormalizedPublicPlans,
+        resolveUpgradePlanForLimit,
+      } = require('../utils/featureCatalog');
+      const plans = await getNormalizedPublicPlans();
+      const requiredPlan = resolveUpgradePlanForLimit(limitKey, limit, plans);
+      const meta = LIMIT_METADATA[limitKey];
+      const plural = meta?.plural || limitKey;
+
       throw new AppError(
-        `You have reached the maximum number of ${limitKey} on your ${ent.planName || ent.planCode} plan (${limit}). Upgrade your plan to add more.`,
+        `You've reached your ${ent.planName || ent.planCode} plan limit of ${limit} ${plural}. Upgrade to unlock more capacity.`,
         403,
         'LIMIT_EXCEEDED',
+        {
+          limitKey,
+          limitLabel: meta?.label || limitKey,
+          currentUsage: usage,
+          limit,
+          currentPlan: ent.planCode || 'FREE',
+          requiredPlan,
+          upgradeRequired: true,
+        },
+        'SUBSCRIPTION',
       );
     }
   }

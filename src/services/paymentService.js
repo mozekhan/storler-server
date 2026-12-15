@@ -9,6 +9,7 @@ const CreditLedger = require("../models/CreditLedger");
 const accountingService = require("./accountingService");
 const BaseService = require("./baseService");
 const { AppError } = require("../middleware/errorHandler");
+const { assertSameBusiness } = require("../utils/tenantAssert");
 
 
 class PaymentService extends BaseService {
@@ -86,13 +87,19 @@ class PaymentService extends BaseService {
   /**
    * Process payment for a transaction
    */
-  async processPayment(transactionId, userId, paymentData, ip, userAgent) {
+  async processPayment(transactionId, userId, paymentData, ip, userAgent, expectedBusinessId = null) {
     const { method, amountPaid, reference, details } = paymentData;
 
     const transaction = await Transaction.findById(transactionId);
     if (!transaction) {
       throw new AppError("Transaction not found", 404);
     }
+
+    assertSameBusiness(
+      transaction,
+      expectedBusinessId,
+      "Access denied across business boundaries",
+    );
 
     if (transaction.status !== "SALES_QR") {
       throw new AppError("Transaction not ready for payment", 400);
@@ -212,11 +219,17 @@ class PaymentService extends BaseService {
   /**
    * Refund a payment
    */
-  async refundPayment(paymentId, userId, reason, ip, userAgent) {
+  async refundPayment(paymentId, userId, reason, ip, userAgent, expectedBusinessId = null) {
     const payment = await Payment.findById(paymentId);
     if (!payment) {
       throw new AppError("Payment not found", 404);
     }
+
+    assertSameBusiness(
+      payment,
+      expectedBusinessId,
+      "Access denied across business boundaries",
+    );
 
     if (payment.status !== "COMPLETED") {
       throw new AppError("Only completed payments can be refunded", 400);
@@ -255,8 +268,19 @@ class PaymentService extends BaseService {
   /**
    * Get payments by transaction
    */
-  async getPaymentsByTransaction(transactionId) {
-    return await Payment.find({ transactionId })
+  async getPaymentsByTransaction(transactionId, expectedBusinessId = null) {
+    const transaction = await Transaction.findById(transactionId).select("businessId").lean();
+    if (!transaction) {
+      throw new AppError("Transaction not found", 404);
+    }
+
+    assertSameBusiness(
+      transaction,
+      expectedBusinessId,
+      "Access denied across business boundaries",
+    );
+
+    return await Payment.find({ transactionId, businessId: transaction.businessId })
       .populate("processedBy", "firstName lastName")
       .sort({ processedAt: -1 });
   }

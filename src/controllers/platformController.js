@@ -343,12 +343,20 @@ exports.setBusinessStatus = async (req, res) => {
 /**
  * GET /api/platform/plans
  */
-exports.getPlans = async (req, res) => {
+exports.getPlans = async (req, res, next) => {
   try {
+    const { FEATURE_METADATA, LIMIT_METADATA } = require('../utils/featureCatalog');
     const plans = await Plan.find().sort({ sortOrder: 1 }).lean();
-    res.json({ success: true, data: plans });
+    res.json({
+      success: true,
+      data: plans,
+      catalog: {
+        features: FEATURE_METADATA,
+        limits: LIMIT_METADATA,
+      },
+    });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    return next(error);
   }
 };
 
@@ -384,9 +392,13 @@ exports.updatePlan = async (req, res) => {
     const plan = await Plan.findById(req.params.id);
     if (!plan) return res.status(404).json({ success: false, message: 'Plan not found' });
 
-    // Don't allow changing the plan `code` (would break subscriptions)
+    // Don't allow changing immutable or system fields
     const updates = { ...req.body };
     delete updates.code;
+    delete updates._id;
+    delete updates.__v;
+    delete updates.createdAt;
+    delete updates.updatedAt;
 
     Object.assign(plan, updates);
     await plan.save();

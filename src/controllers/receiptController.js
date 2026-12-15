@@ -163,7 +163,11 @@ exports.generateReceipt = async (req, res) => {
  */
 exports.markReceiptPrinted = async (req, res) => {
   try {
-    const receipt = await ReceiptService.markAsPrinted(req.params.id, req.user._id);
+    const receipt = await ReceiptService.markAsPrinted(
+      req.params.id,
+      req.user._id,
+      req.businessId,
+    );
 
     res.json({
       success: true,

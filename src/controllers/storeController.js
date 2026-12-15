@@ -26,6 +26,30 @@ exports.createStore = async (req, res) => {
       req.headers['user-agent']
     );
 
+    // Sync user's primary/current store & auto-complete onboarding once business + store exist
+    try {
+      const User = require('../models/User');
+      const Business = require('../models/Business');
+      const user = await User.findById(req.user._id);
+      if (user) {
+        let dirty = false;
+        if (!user.storeId) { user.storeId = store._id; dirty = true; }
+        if (!user.currentStoreId) { user.currentStoreId = store._id; dirty = true; }
+        if (!user.currentBusinessId) { user.currentBusinessId = businessId; dirty = true; }
+        if (user.onboardingStep !== 'completed') {
+          user.onboardingStep = 'completed';
+          dirty = true;
+        }
+        if (dirty) await user.save();
+      }
+      await Business.updateOne(
+        { _id: businessId, onboardingStep: { $ne: 'completed' } },
+        { $set: { onboardingStep: 'completed' } },
+      );
+    } catch (syncErr) {
+      console.warn('[storeController.createStore] onboarding sync warning:', syncErr.message);
+    }
+
     res.status(201).json({
       success: true,
       data: store,

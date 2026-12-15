@@ -5,6 +5,7 @@ const Counter = require("../models/Counter");
 const BaseService = require("./baseService");
 const QRService = require("./qrService");
 const { AppError } = require("../middleware/errorHandler");
+const { assertSameBusiness, assertTenantAccess } = require("../utils/tenantAssert");
 const { isBusinessOwnerRole } = require("../config/roles");
 const path = require("path");
 const fs = require("fs");
@@ -754,22 +755,8 @@ async getReceiptById(id, user) {
     throw new AppError("Receipt not found", 404);
   }
 
-  // Enforce business tenant isolation before role/store evaluation
-  const receiptBizId = receipt.businessId?._id || receipt.businessId;
-  if (user.businessId && receiptBizId && String(receiptBizId) !== String(user.businessId)) {
-    throw new AppError("Access denied across business boundaries", 403);
-  }
-
-  if (isBusinessOwnerRole(user.role) || user.effectiveBusinessRole === "BUSINESS_OWNER" || user.role === "ADMIN") {
-    return receipt;
-  }
-
-  const receiptStoreId = (receipt.storeId?._id || receipt.storeId)?.toString();
-  const userStoreId = (user.storeId?._id || user.storeId)?.toString();
-
-  if (!userStoreId || !receiptStoreId || receiptStoreId !== userStoreId) {
-    throw new AppError("Access denied", 403);
-  }
+  // Enforce fail-closed business + store tenant isolation across all roles
+  assertTenantAccess(receipt, user);
 
   return receipt;
 }
@@ -777,11 +764,17 @@ async getReceiptById(id, user) {
   /**
    * Mark receipt as printed
    */
-  async markAsPrinted(receiptId, userId) {
+  async markAsPrinted(receiptId, userId, expectedBusinessId = null) {
     const receipt = await Receipt.findById(receiptId);
     if (!receipt) {
       throw new AppError("Receipt not found", 404);
     }
+
+    assertSameBusiness(
+      receipt,
+      expectedBusinessId,
+      "Access denied across business boundaries",
+    );
 
     receipt.printed = true;
     receipt.printedAt = new Date();

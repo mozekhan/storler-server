@@ -20,7 +20,8 @@ exports.releaseStock = async (req, res) => {
       req.user._id,
       releasedItems,
       req.ip,
-      req.headers['user-agent']
+      req.headers['user-agent'],
+      req.businessId
     );
 
     res.json({
@@ -47,7 +48,8 @@ exports.completeTransaction = async (req, res) => {
       id,
       req.user._id,
       req.ip,
-      req.headers['user-agent']
+      req.headers['user-agent'],
+      req.businessId
     );
 
     res.json({
@@ -121,10 +123,16 @@ exports.getWarehouseStats = async (req, res) => {
 exports.getTransactionForWarehouse = async (req, res) => {
   try {
     const { id } = req.params;
+    const baseUser = req.user?.toObject ? req.user.toObject() : { ...req.user };
+    const ctxUser = {
+      ...baseUser,
+      businessId: req.businessId || baseUser.businessId,
+      activeStoreId: req.activeStoreId || baseUser.activeStoreId,
+    };
 
     const transaction = await WarehouseService.getTransactionForWarehouse(
       id,
-      req.user
+      ctxUser
     );
 
     res.json({
@@ -144,9 +152,15 @@ exports.getTransactionForWarehouse = async (req, res) => {
  */
 exports.getWarehouseTransactions = async (req, res) => {
   try {
+    const baseUser = req.user?.toObject ? req.user.toObject() : { ...req.user };
+    const ctxUser = {
+      ...baseUser,
+      businessId: req.businessId || baseUser.businessId,
+      activeStoreId: req.activeStoreId || baseUser.activeStoreId,
+    };
     const result = await WarehouseService.getWarehouseTransactions(
       req.query,
-      req.user
+      ctxUser
     );
 
     res.json({
@@ -154,7 +168,7 @@ exports.getWarehouseTransactions = async (req, res) => {
       data: result
     });
   } catch (error) {
-    res.status(500).json({
+    res.status(error.statusCode || 500).json({
       success: false,
       message: error.message
     });

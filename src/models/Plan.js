@@ -17,6 +17,12 @@ const planSchema = new mongoose.Schema(
       required: true,
     },
     description: String,
+    tagline: String,
+    ctaLabel: String,
+    isHighlighted: {
+      type: Boolean,
+      default: false,
+    },
     priceNGN: {
       type: Number,
       required: true,

@@ -1,14 +1,18 @@
 // controllers/subscriptionController.js
 const SubscriptionService = require('../services/subscriptionService');
-const Subscription = require('../models/Subscription');
-const UsageCounter = require('../models/UsageCounter');
-const Plan = require('../models/Plan');
+const {
+  FEATURE_METADATA,
+  LIMIT_METADATA,
+  getNormalizedPublicPlans,
+  buildFeatureRequirementsMap,
+  computeUsageStatus,
+} = require('../utils/featureCatalog');
 
 /**
  * GET /api/subscriptions/current
- * Returns the active subscription, plan details, and current usage.
+ * Returns the active subscription, plan details, usage counters, and dynamic upgrade metadata.
  */
-exports.getCurrent = async (req, res) => {
+exports.getCurrent = async (req, res, next) => {
   try {
     const entitlement = await SubscriptionService.resolveBusinessEntitlements(
       req.businessId,
@@ -16,20 +20,41 @@ exports.getCurrent = async (req, res) => {
     );
 
     if (!entitlement.isActive || !entitlement.subscription) {
+      const code = entitlement.errorCode || 'NO_SUBSCRIPTION';
       return res.status(403).json({
         success: false,
-        code: entitlement.errorCode || 'NO_SUBSCRIPTION',
-        error: entitlement.errorCode || 'NO_SUBSCRIPTION',
+        code,
+        category: 'SUBSCRIPTION',
+        error: code,
         message: entitlement.reason || 'No active subscription found for this business.',
+        details: {
+          currentPlan: entitlement.planCode || 'FREE',
+          subscriptionStatus: entitlement.status || 'EXPIRED',
+          readOnlyMode: true,
+          upgradeRequired: true,
+        },
+        requestId: req.requestId || null,
       });
     }
 
     const { subscription, plan } = entitlement;
     const limitKeys = Object.keys(entitlement.limits || {});
     const usage = {};
+    const usageDetails = {};
+
     for (const key of limitKeys) {
-      usage[key] = await SubscriptionService.getUsage(req.businessId, key);
+      const current = await SubscriptionService.getUsage(req.businessId, key);
+      const limit = entitlement.limits[key];
+      usage[key] = current;
+      usageDetails[key] = {
+        ...computeUsageStatus(current, limit),
+        label: LIMIT_METADATA[key]?.label || key,
+        upgradeHint: LIMIT_METADATA[key]?.upgradeHint || '',
+      };
     }
+
+    const normalizedPlans = await getNormalizedPublicPlans();
+    const featureRequirements = buildFeatureRequirementsMap(normalizedPlans);
 
     res.json({
       success: true,
@@ -57,60 +82,74 @@ exports.getCurrent = async (req, res) => {
           limits: entitlement.limits,
         },
         usage,
+        usageDetails,
+        featureRequirements,
+        catalog: {
+          features: FEATURE_METADATA,
+          limits: LIMIT_METADATA,
+        },
       },
     });
   } catch (error) {
-    res.status(error.statusCode || 500).json({
-      success: false,
-      message: error.message,
-      error: error.errorCode,
-    });
+    return next(error);
   }
 };
 
 /**
  * GET /api/subscriptions/plans
- * Public list of available plans (for the upgrade screen).
+ * Public list of available plans (merged with canonical features/limits + display metadata).
  */
-exports.getAvailablePlans = async (req, res) => {
+exports.getAvailablePlans = async (req, res, next) => {
   try {
-    const plans = await Plan.find({ isActive: true, isPublic: true })
-      .sort({ sortOrder: 1 })
-      .lean();
-    res.json({ success: true, data: plans });
+    const plans = await getNormalizedPublicPlans();
+    res.json({
+      success: true,
+      data: plans,
+      catalog: {
+        features: FEATURE_METADATA,
+        limits: LIMIT_METADATA,
+      },
+    });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    return next(error);
   }
 };
 
 /**
  * GET /api/subscriptions/usage
- * Just the usage counters (fast endpoint for dashboards).
+ * Fast usage counters endpoint for dashboards.
  */
-exports.getUsage = async (req, res) => {
+exports.getUsage = async (req, res, next) => {
   try {
     const entitlement = await SubscriptionService.resolveBusinessEntitlements(req.businessId, {
       bypassCache: true,
     });
     if (!entitlement.isActive) {
+      const code = entitlement.errorCode || 'NO_SUBSCRIPTION';
       return res.status(403).json({
         success: false,
-        code: entitlement.errorCode || 'NO_SUBSCRIPTION',
+        code,
+        category: 'SUBSCRIPTION',
+        error: code,
         message: entitlement.reason || 'No active subscription found for this business.',
+        details: {
+          currentPlan: entitlement.planCode || 'FREE',
+          subscriptionStatus: entitlement.status || 'EXPIRED',
+          upgradeRequired: true,
+        },
+        requestId: req.requestId || null,
       });
     }
     const usage = {};
     for (const [key, limit] of Object.entries(entitlement.limits || {})) {
+      const current = await SubscriptionService.getUsage(req.businessId, key);
       usage[key] = {
-        current: await SubscriptionService.getUsage(req.businessId, key),
-        limit,
+        ...computeUsageStatus(current, limit),
+        label: LIMIT_METADATA[key]?.label || key,
       };
     }
     res.json({ success: true, data: usage });
   } catch (error) {
-    res.status(error.statusCode || 500).json({
-      success: false,
-      message: error.message,
-    });
+    return next(error);
   }
 };

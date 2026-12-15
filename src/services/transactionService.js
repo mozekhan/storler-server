@@ -15,6 +15,12 @@ const PricingManagementService = require("./pricingManagementService");
 const MoneyMath = require("../utils/moneyMath");
 const { AppError } = require("../middleware/errorHandler");
 const { isBusinessOwnerRole } = require("../config/roles");
+const {
+  assertSameBusiness,
+  assertTenantAccess,
+  isSameBusiness,
+  resolveBusinessId,
+} = require("../utils/tenantAssert");
 
 class TransactionService extends BaseService {
   // ============================================================
@@ -468,9 +474,25 @@ class TransactionService extends BaseService {
   /**
    * Scan Sales QR - Show transaction details for payment
    */
-  async scanSalesQR(qrData, userId, ip, userAgent) {
+  async scanSalesQR(qrData, userId, ip, userAgent, tenantContext = null) {
+    const expectedBusinessId = resolveBusinessId(tenantContext);
+    if (!expectedBusinessId) {
+      throw new AppError("Business context is required to scan QR codes", 403);
+    }
+
     const { transaction, qrType } =
-      await QRService.validateAndGetTransaction(qrData);
+      await QRService.validateAndGetTransaction(qrData, expectedBusinessId);
+
+    const ctxUser = tenantContext?.user || (tenantContext?.role ? tenantContext : null);
+    if (ctxUser) {
+      assertTenantAccess(transaction, ctxUser, expectedBusinessId);
+    } else {
+      assertSameBusiness(
+        transaction,
+        expectedBusinessId,
+        "Access denied: this QR code belongs to another business",
+      );
+    }
 
     if (qrType !== "SALES") {
       throw new AppError("Invalid QR type for sales scan", 400);
@@ -509,9 +531,25 @@ class TransactionService extends BaseService {
   /**
    * Scan Payment QR - Show transaction details for warehouse release
    */
-  async scanPaymentQR(qrData, userId, ip, userAgent) {
+  async scanPaymentQR(qrData, userId, ip, userAgent, tenantContext = null) {
+    const expectedBusinessId = resolveBusinessId(tenantContext);
+    if (!expectedBusinessId) {
+      throw new AppError("Business context is required to scan QR codes", 403);
+    }
+
     const { transaction, qrType } =
-      await QRService.validateAndGetTransaction(qrData);
+      await QRService.validateAndGetTransaction(qrData, expectedBusinessId);
+
+    const ctxUser = tenantContext?.user || (tenantContext?.role ? tenantContext : null);
+    if (ctxUser) {
+      assertTenantAccess(transaction, ctxUser, expectedBusinessId);
+    } else {
+      assertSameBusiness(
+        transaction,
+        expectedBusinessId,
+        "Access denied: this QR code belongs to another business",
+      );
+    }
 
     if (qrType !== "PAYMENT" && !(qrType === "RELEASE" && transaction.status === "PARTIALLY_RELEASED")) {
       throw new AppError("Invalid QR type for warehouse release scan", 400);
@@ -557,9 +595,25 @@ class TransactionService extends BaseService {
   /**
    * Scan Release QR - Show transaction details for invoice
    */
-  async scanReleaseQR(qrData, userId, ip, userAgent) {
+  async scanReleaseQR(qrData, userId, ip, userAgent, tenantContext = null) {
+    const expectedBusinessId = resolveBusinessId(tenantContext);
+    if (!expectedBusinessId) {
+      throw new AppError("Business context is required to scan QR codes", 403);
+    }
+
     const { transaction, qrType } =
-      await QRService.validateAndGetTransaction(qrData);
+      await QRService.validateAndGetTransaction(qrData, expectedBusinessId);
+
+    const ctxUser = tenantContext?.user || (tenantContext?.role ? tenantContext : null);
+    if (ctxUser) {
+      assertTenantAccess(transaction, ctxUser, expectedBusinessId);
+    } else {
+      assertSameBusiness(
+        transaction,
+        expectedBusinessId,
+        "Access denied: this QR code belongs to another business",
+      );
+    }
 
     if (qrType !== "RELEASE") {
       throw new AppError("Invalid QR type for release scan", 400);
@@ -623,6 +677,7 @@ class TransactionService extends BaseService {
     paymentDetails,
     ip,
     userAgent,
+    expectedBusinessId = null,
   ) {
     const transaction = await Transaction.findById(transactionId)
       .populate("items")
@@ -631,6 +686,12 @@ class TransactionService extends BaseService {
     if (!transaction) {
       throw new AppError("Transaction not found", 404);
     }
+
+    assertSameBusiness(
+      transaction,
+      expectedBusinessId,
+      "Access denied across business boundaries",
+    );
 
     if (transaction.status !== "SALES_QR") {
       throw new AppError(
@@ -723,7 +784,7 @@ class TransactionService extends BaseService {
   /**
    * Release Stock and generate Release QR (Step 3)
    */
-  async releaseStock(transactionId, userId, releasedItems, ip, userAgent) {
+  async releaseStock(transactionId, userId, releasedItems, ip, userAgent, expectedBusinessId = null) {
     const transaction = await Transaction.findById(transactionId)
       .populate("items")
       .populate("storeId");
@@ -731,6 +792,12 @@ class TransactionService extends BaseService {
     if (!transaction) {
       throw new AppError("Transaction not found", 404);
     }
+
+    assertSameBusiness(
+      transaction,
+      expectedBusinessId,
+      "Access denied across business boundaries",
+    );
 
     const eligibleStatuses = ["PAYMENT_QR", "PAID", "PARTIALLY_RELEASED"];
     if (!eligibleStatuses.includes(transaction.status)) {
@@ -1020,10 +1087,18 @@ class TransactionService extends BaseService {
    * FIXED: Properly handles Super Admin store validation
    */
   async validateQRAndGetAction(qrData, user) {
+    const userBusinessId = resolveBusinessId(user);
+    if (!userBusinessId) {
+      return {
+        isValid: false,
+        error: "Business context is required to validate QR codes",
+      };
+    }
+
     let result;
 
     try {
-      result = await QRService.validateAndGetTransaction(qrData);
+      result = await QRService.validateAndGetTransaction(qrData, userBusinessId);
     } catch (err) {
       console.error("[validateQRAndGetAction] QR validation error:", err);
       return {
@@ -1041,6 +1116,14 @@ class TransactionService extends BaseService {
     }
 
     const { transaction, qrType } = result;
+
+    // Strict fail-closed multi-tenant boundary check BEFORE any role or store checks
+    if (!isSameBusiness(transaction, userBusinessId)) {
+      return {
+        isValid: false,
+        error: "Access denied: this QR code belongs to another business",
+      };
+    }
 
     // ✅ FIX: Safe store ID extraction with fallbacks
     let transactionStoreId = null;
@@ -1223,25 +1306,8 @@ class TransactionService extends BaseService {
       throw new AppError("Transaction not found", 404);
     }
 
-    // Strict tenant boundary check across all roles (including BUSINESS_OWNER)
-    if (
-      user.businessId &&
-      transaction.businessId &&
-      String(transaction.businessId) !== String(user.businessId)
-    ) {
-      throw new AppError("Access denied across business boundaries", 403);
-    }
-
-    if (isBusinessOwnerRole(user.role) || user.effectiveBusinessRole === "BUSINESS_OWNER" || user.role === "ADMIN") {
-      return transaction;
-    }
-
-    const transactionStoreId = transaction.storeId._id || transaction.storeId;
-    const userStoreId = user.storeId?._id || user.storeId;
-
-    if (!transactionStoreId || !userStoreId || !transactionStoreId.equals(userStoreId)) {
-      throw new AppError("Access denied", 403);
-    }
+    // Strict fail-closed tenant + store boundary check across all roles (including BUSINESS_OWNER)
+    assertTenantAccess(transaction, user);
 
     return transaction;
   }

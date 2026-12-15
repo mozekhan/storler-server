@@ -3,6 +3,7 @@ const QRCode = require("qrcode");
 const { AppError } = require("../middleware/errorHandler");
 const Transaction = require("../models/Transaction");
 const Store = require("../models/Store");
+const { assertSameBusiness } = require("../utils/tenantAssert");
 
 class QRService {
   constructor() {
@@ -334,7 +335,7 @@ _validateCompactPayload(payload) {
 
   // services/qrService.js
 
-async validateAndGetTransaction(qrData) {
+async validateAndGetTransaction(qrData, expectedBusinessId = null) {
   const validation = this.validateQR(qrData);
 
   if (!validation.valid) {
@@ -357,6 +358,15 @@ async validateAndGetTransaction(qrData) {
 
   if (!transaction) {
     throw new AppError("Transaction not found", 404);
+  }
+
+  // Strict fail-closed multi-tenant boundary enforcement before returning any transaction data
+  if (expectedBusinessId !== null && expectedBusinessId !== undefined) {
+    assertSameBusiness(
+      transaction,
+      expectedBusinessId,
+      "Access denied: this QR code belongs to another business",
+    );
   }
 
   // ✅ FIX: Ensure storeId is properly populated

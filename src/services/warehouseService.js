@@ -7,12 +7,13 @@ const StockMovement = require('../models/StockMovement');
 const BaseService = require('./baseService');
 const NotificationService = require('./notificationService');
 const { AppError } = require('../middleware/errorHandler');
+const { assertSameBusiness, assertTenantAccess, resolveBusinessId } = require('../utils/tenantAssert');
 
 class WarehouseService extends BaseService {
   /**
    * Release stock for a transaction
    */
-  async releaseStock(transactionId, userId, releasedItems, ip, userAgent) {
+  async releaseStock(transactionId, userId, releasedItems, ip, userAgent, expectedBusinessId = null) {
     // Delegate to TransactionService.releaseStock so partial releases, remaining quantities,
     // release receipts, and inventory deductions stay 100% consistent across all endpoints.
     const TransactionService = require('./transactionService');
@@ -22,6 +23,7 @@ class WarehouseService extends BaseService {
       releasedItems,
       ip,
       userAgent,
+      expectedBusinessId,
     );
   }
 
@@ -107,11 +109,17 @@ class WarehouseService extends BaseService {
   /**
    * Complete transaction (mark as completed)
    */
-  async completeTransaction(transactionId, userId, ip, userAgent) {
+  async completeTransaction(transactionId, userId, ip, userAgent, expectedBusinessId = null) {
     const transaction = await Transaction.findById(transactionId);
     if (!transaction) {
       throw new AppError('Transaction not found', 404);
     }
+
+    assertSameBusiness(
+      transaction,
+      expectedBusinessId,
+      'Access denied across business boundaries',
+    );
 
     if (transaction.status !== 'RELEASED' && transaction.status !== 'RELEASE_QR') {
       throw new AppError(`Transaction not ready for completion. Current status: ${transaction.status}`, 400);
@@ -300,12 +308,8 @@ class WarehouseService extends BaseService {
       throw new AppError('Transaction not found', 404);
     }
 
-    // Check access
-    if (user.role !== 'SUPER_ADMIN' &&
-        user.role !== 'ADMIN' &&
-        transaction.storeId?.toString() !== user.storeId?.toString()) {
-      throw new AppError('Access denied', 403);
-    }
+    // Strict fail-closed business + store access check across all roles
+    assertTenantAccess(transaction, user);
 
     // Get inventory status for each item
     const itemsWithInventory = await Promise.all(
@@ -352,10 +356,13 @@ class WarehouseService extends BaseService {
       search
     } = query;
 
-    const filter = {};
-    if (user.businessId) filter.businessId = user.businessId;
+    const bizId = resolveBusinessId(user);
+    if (!bizId) {
+      throw new AppError('Business context is required', 403);
+    }
+    const filter = { businessId: bizId };
 
-    if (user.role !== 'SUPER_ADMIN' && user.role !== 'ADMIN') {
+    if (user.role !== 'SUPER_ADMIN' && user.role !== 'BUSINESS_OWNER' && user.role !== 'ADMIN') {
       filter.storeId = user.activeStoreId || user.storeId;
     }
 

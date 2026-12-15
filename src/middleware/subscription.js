@@ -1,6 +1,12 @@
 // middleware/subscription.js
 const SubscriptionService = require('../services/subscriptionService');
 const { AUTH_DENIAL_CODES, denyWithDiagnostic } = require('../utils/authDiagnostics');
+const {
+  FEATURE_METADATA,
+  LIMIT_METADATA,
+  getNormalizedPublicPlans,
+  resolveRequiredPlanForFeature,
+} = require('../utils/featureCatalog');
 
 /**
  * Require a boolean feature flag to be true on the business's active plan.
@@ -18,22 +24,43 @@ const requireFeature = (featureKey) => async (req, res, next) => {
 
     const entitlement = await SubscriptionService.resolveBusinessEntitlements(req.businessId);
     if (!entitlement.isActive) {
+      const subCode = entitlement.errorCode || AUTH_DENIAL_CODES.SUBSCRIPTION_INACTIVE;
       return denyWithDiagnostic(res, {
         status: 403,
-        code: AUTH_DENIAL_CODES.SUBSCRIPTION_INACTIVE,
-        message: entitlement.reason || 'An active subscription is required.',
+        code: subCode,
+        message:
+          entitlement.reason ||
+          'Your subscription is inactive. Please renew or upgrade your plan to continue.',
         req,
         details: { featureKey, subErrorCode: entitlement.errorCode },
+        publicDetails: {
+          featureKey,
+          currentPlan: entitlement.planCode || 'FREE',
+          subscriptionStatus: entitlement.status || 'EXPIRED',
+          upgradeRequired: true,
+        },
       });
     }
 
     if (!entitlement.hasFeature(featureKey)) {
+      const plans = await getNormalizedPublicPlans();
+      const requiredPlan = resolveRequiredPlanForFeature(featureKey, plans);
+      const featureMeta = FEATURE_METADATA[featureKey];
+      const featureLabel = featureMeta?.label || featureKey;
+
       return denyWithDiagnostic(res, {
         status: 403,
         code: AUTH_DENIAL_CODES.FEATURE_NOT_INCLUDED,
-        message: `Your current plan does not include "${featureKey}". Please upgrade to continue.`,
+        message: `${featureLabel} is available on the ${requiredPlan} plan. Upgrade to unlock it.`,
         req,
-        details: { featureKey, planCode: entitlement.planCode },
+        details: { featureKey, planCode: entitlement.planCode, requiredPlan },
+        publicDetails: {
+          featureKey,
+          featureLabel,
+          currentPlan: entitlement.planCode || 'FREE',
+          requiredPlan,
+          upgradeRequired: true,
+        },
       });
     }
 
@@ -60,16 +87,27 @@ const checkLimit = (limitKey) => async (req, res, next) => {
     await SubscriptionService.checkLimit(req.businessId, limitKey);
     return next();
   } catch (error) {
-    if (error.errorCode === 'LIMIT_EXCEEDED' || error.errorCode === 'SUBSCRIPTION_INACTIVE') {
+    const subCodes = new Set([
+      'LIMIT_EXCEEDED',
+      'SUBSCRIPTION_INACTIVE',
+      'SUBSCRIPTION_EXPIRED',
+      'NO_SUBSCRIPTION',
+    ]);
+    if (subCodes.has(error.errorCode)) {
+      const limitMeta = LIMIT_METADATA[limitKey];
+      const publicDetails = {
+        limitKey,
+        limitLabel: limitMeta?.label || limitKey,
+        upgradeRequired: true,
+        ...(error.details || {}),
+      };
       return denyWithDiagnostic(res, {
         status: 403,
-        code:
-          error.errorCode === 'LIMIT_EXCEEDED'
-            ? 'LIMIT_EXCEEDED'
-            : AUTH_DENIAL_CODES.SUBSCRIPTION_INACTIVE,
+        code: error.errorCode,
         message: error.message,
         req,
-        details: { limitKey },
+        details: publicDetails,
+        publicDetails,
       });
     }
     return next(error);
@@ -91,9 +129,14 @@ const requirePlan = (planCode) => async (req, res, next) => {
       return denyWithDiagnostic(res, {
         status: 403,
         code: AUTH_DENIAL_CODES.FEATURE_NOT_INCLUDED,
-        message: `This feature requires the ${planCode} plan.`,
+        message: `This feature requires the ${planCode} plan. Upgrade to unlock it.`,
         req,
         details: { requiredPlan: planCode, actualPlan: entitlement.planCode },
+        publicDetails: {
+          currentPlan: entitlement.planCode || 'FREE',
+          requiredPlan: String(planCode).toUpperCase(),
+          upgradeRequired: true,
+        },
       });
     }
     req.entitlement = entitlement;
@@ -129,15 +172,22 @@ const enforceReadOnlyWhenExpired = async (req, res, next) => {
     const entitlement = await SubscriptionService.resolveBusinessEntitlements(req.businessId);
     req.entitlement = entitlement;
     if (!entitlement.isActive) {
+      const subCode = entitlement.errorCode || AUTH_DENIAL_CODES.SUBSCRIPTION_EXPIRED;
       return denyWithDiagnostic(res, {
         status: 403,
-        code: entitlement.errorCode || AUTH_DENIAL_CODES.SUBSCRIPTION_INACTIVE,
+        code: subCode,
         message:
-          'Your subscription has expired. Your account is currently in read-only mode — please renew your plan to create or modify records.',
+          'Your subscription has expired. Your account is in read-only mode — please renew your plan to create or modify records.',
         req,
         details: {
           readOnlyMode: true,
           subscriptionStatus: entitlement.status || 'EXPIRED',
+        },
+        publicDetails: {
+          readOnlyMode: true,
+          currentPlan: entitlement.planCode || 'FREE',
+          subscriptionStatus: entitlement.status || 'EXPIRED',
+          upgradeRequired: true,
         },
       });
     }
