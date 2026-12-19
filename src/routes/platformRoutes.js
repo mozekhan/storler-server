@@ -50,6 +50,7 @@ router.get('/analytics/product-studio', requirePlatformPermission('platform:stat
 // Users
 router.get('/users', requirePlatformPermission('users:manage'), platformController.getUsers);
 router.patch('/users/:id/status', requirePlatformPermission('users:manage'), platformController.setUserStatus);
+router.delete('/users/:id', requirePlatformPermission('users:manage'), platformController.deleteUser);
 
 // Businesses & Stores
 router.get('/businesses', requirePlatformPermission('businesses:manage'), platformController.getBusinesses);

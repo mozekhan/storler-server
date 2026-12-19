@@ -220,6 +220,64 @@ exports.setUserStatus = async (req, res) => {
   }
 };
 
+/**
+ * DELETE /api/platform/users/:id
+ * Permanently deletes (deactivates + anonymizes) a user from Platform Admin while preserving audit integrity.
+ */
+exports.deleteUser = async (req, res, next) => {
+  try {
+    const user = await User.findById(req.params.id);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found' });
+    }
+
+    const before = {
+      firstName: user.firstName,
+      lastName: user.lastName,
+      email: user.email,
+      role: user.role,
+    };
+
+    user.isActive = false;
+    user.deletedAt = new Date();
+    user.deletionReason = `Deleted by platform admin ${req.platformAdmin?.email || req.platformAdmin?._id}`;
+    user.refreshToken = null;
+    user.email = `deleted_user_${user._id}_${Date.now()}@deleted.storler.local`;
+    user.phone = '';
+    user.twoFactorEnabled = false;
+    user.twoFactorSecret = undefined;
+    await user.save();
+
+    await BusinessMembership.deleteMany({ userId: user._id }).catch(() => {});
+    try {
+      const PushToken = require('../models/PushToken');
+      await PushToken.updateMany({ userId: user._id }, { $set: { isActive: false } });
+    } catch {}
+
+    await AuditLog.create({
+      actorId: req.platformAdmin._id,
+      actorRole: req.platformAdmin.role,
+      action: 'DELETE',
+      resourceType: 'User',
+      resourceId: user._id,
+      details: {
+        before,
+        after: { deleted: true, permanent: true },
+        metadata: {
+          scope: 'platform',
+          ipAddress: req.ip,
+          userAgent: req.headers['user-agent'],
+        },
+      },
+      severity: 'WARNING',
+    }).catch(() => {});
+
+    return res.json({ success: true, message: 'User permanently deleted' });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 // ============================================================
 // BUSINESS MANAGEMENT
 // ============================================================

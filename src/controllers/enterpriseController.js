@@ -820,3 +820,13 @@ exports.deleteNotification = async (req, res) => {
     res.status(500).json({ success: false, message: error.message });
   }
 };
+
+
+/**
+ * DELETE /api/enterprise/staff/:id
+ * Permanently deletes a staff member within the active enterprise business.
+ */
+exports.deleteStaff = async (req, res, next) => {
+  const userController = require('./userController');
+  return userController.permanentlyDeleteUser(req, res, next);
+};

@@ -21,7 +21,16 @@ const AuditLog = require('../models/AuditLog');
  */
 exports.register = async (req, res) => {
   try {
-    const { firstName, lastName, email, password, phone } = req.body;
+    const { firstName, lastName, email, password, phone, acceptedTerms, acceptedPrivacy } = req.body;
+
+    // Validate Terms of Service & Privacy Policy acceptance
+    if (acceptedTerms === false || acceptedPrivacy === false) {
+      return res.status(400).json({
+        success: false,
+        code: 'TERMS_NOT_ACCEPTED',
+        message: 'You must accept the Terms of Service and Privacy Policy to create an account.',
+      });
+    }
 
     // Validate required fields
     if (!firstName?.trim() || !lastName?.trim() || !email?.trim() || !password) {
@@ -76,6 +85,8 @@ exports.register = async (req, res) => {
       });
     }
 
+    const acceptedAt = acceptedTerms === true || acceptedPrivacy === true ? new Date() : null;
+
     // Create user — no storeId, no membership, no subscription yet.
     // The user is inactive-in-workspace until they create a business.
     const user = await User.create({
@@ -91,6 +102,9 @@ exports.register = async (req, res) => {
       assignedStores: [],
       isActive: true,
       onboardingStep: 'registered',
+      termsAcceptedAt: acceptedAt,
+      privacyAcceptedAt: acceptedAt,
+      legalVersion: acceptedAt ? '2026-01' : null,
     });
 
     // Generate tokens
@@ -539,5 +553,139 @@ exports.confirmResetPassword = async (req, res) => {
       success: false,
       message: error.message,
     });
+  }
+};
+
+/**
+ * DELETE / POST /api/auth/delete-account
+ * Permanently deletes (deactivates + anonymizes) the authenticated user's account
+ * after password confirmation. Required for Apple App Store & Google Play compliance.
+ */
+exports.deleteAccount = async (req, res, next) => {
+  try {
+    const { password, reason, backupConfirmed } = req.body || {};
+
+    // Restrict self-service account deletion strictly to Business Owners / Super Admins
+    const allowedOwnerRoles = ['SUPER_ADMIN', 'BUSINESS_OWNER'];
+    if (!allowedOwnerRoles.includes(req.user?.role)) {
+      return res.status(403).json({
+        success: false,
+        code: 'OWNER_ONLY_ACTION',
+        category: 'AUTHORIZATION',
+        message: 'Only business owners or super admins can delete an account. Please contact your business administrator.',
+      });
+    }
+
+    if (backupConfirmed === false) {
+      return res.status(400).json({
+        success: false,
+        code: 'BACKUP_CONFIRMATION_REQUIRED',
+        message: 'Please back up your important business data and confirm before deleting your account.',
+      });
+    }
+
+    if (!password || !String(password).trim()) {
+      return res.status(400).json({
+        success: false,
+        code: 'PASSWORD_REQUIRED',
+        message: 'Please enter your current password to confirm account deletion.',
+      });
+    }
+
+    const user = await User.findById(req.user._id).select('+password');
+    if (!user || !user.isActive) {
+      return res.status(404).json({
+        success: false,
+        message: 'Account not found.',
+      });
+    }
+
+    const valid = await user.comparePassword(String(password));
+    if (!valid) {
+      return res.status(401).json({
+        success: false,
+        code: 'INVALID_PASSWORD',
+        message: 'The password you entered is incorrect.',
+      });
+    }
+
+    const originalEmail = user.email;
+    const timestamp = Date.now();
+
+    // Soft-delete & anonymize personal identifiers so email can be re-registered later
+    // while keeping financial/audit records referentially intact.
+    user.isActive = false;
+    user.deletedAt = new Date();
+    user.deletionReason = reason ? String(reason).trim().slice(0, 500) : 'User requested account deletion';
+    user.refreshToken = null;
+    user.email = `deleted_${user._id}_${timestamp}@deleted.storler.local`;
+    user.phone = '';
+    user.twoFactorEnabled = false;
+    user.twoFactorSecret = undefined;
+    await user.save();
+
+    // Deactivate business memberships & push tokens
+    try {
+      const BusinessMembership = require('../models/BusinessMembership');
+      await BusinessMembership.updateMany(
+        { userId: user._id },
+        { $set: { status: 'INACTIVE' } },
+      );
+    } catch {}
+
+    try {
+      const PushToken = require('../models/PushToken');
+      await PushToken.updateMany(
+        { userId: user._id },
+        { $set: { isActive: false } },
+      );
+    } catch {}
+
+    await AuditLog.create({
+      businessId: user.businessId || user.currentBusinessId || null,
+      actorId: user._id,
+      actorRole: user.role,
+      action: 'DELETE',
+      resourceType: 'User',
+      resourceId: user._id,
+      details: {
+        before: { email: originalEmail, isActive: true },
+        after: { isActive: false, deletedAt: user.deletedAt },
+        metadata: {
+          ipAddress: req.ip,
+          userAgent: req.headers['user-agent'],
+          reason: user.deletionReason,
+          source: 'self_service_delete_account',
+        },
+      },
+    }).catch(() => {});
+
+    // Clear auth cookies if present
+    res.clearCookie('accessToken');
+    res.clearCookie('refreshToken');
+
+    // Non-blocking account deletion confirmation email
+    try {
+      const ResendEmailAdapter = require('../services/resendEmailAdapter');
+      if (originalEmail && typeof ResendEmailAdapter?.sendTrackedEmail === 'function') {
+        ResendEmailAdapter.sendTrackedEmail({
+          to: originalEmail,
+          subject: 'Your Storler Account Has Been Deleted',
+          templateKey: 'account_deleted',
+          templateData: {
+            firstName: user.firstName || 'there',
+            deletedAt: user.deletedAt.toISOString(),
+            note: 'Please retain any exported backups of your sales, inventory, and financial records for your own archives.',
+          },
+        }).catch(() => {});
+      }
+    } catch {}
+
+    return res.json({
+      success: true,
+      message: 'Your account has been permanently deleted.',
+    });
+  } catch (error) {
+    return next(error);
   }
 };

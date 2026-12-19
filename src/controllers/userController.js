@@ -932,6 +932,10 @@ exports.deleteUser = async (req, res) => {
       }
     }
 
+    if (req.query?.permanent === 'true') {
+      return exports.permanentlyDeleteUser(req, res);
+    }
+
     const before = user.toObject();
     user.isActive = false;
     await user.save();
@@ -963,6 +967,148 @@ exports.deleteUser = async (req, res) => {
     res.status(500).json({
       success: false,
       message: error.message
+    });
+  }
+};
+
+/**
+ * Permanently delete a staff member while preserving financial/audit referential integrity.
+ * Removes business membership, revokes sessions/push tokens, anonymizes personal identifiers,
+ * and marks deletedAt so the email can be re-used later if needed.
+ * DELETE /api/users/:id/permanent  |  DELETE /api/users/:id?permanent=true  |  DELETE /api/enterprise/staff/:id
+ */
+exports.permanentlyDeleteUser = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const BusinessMembership = require('../models/BusinessMembership');
+
+    const user = await User.findById(id);
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: 'Staff member not found',
+      });
+    }
+
+    if (user._id.toString() === req.user._id.toString()) {
+      return res.status(403).json({
+        success: false,
+        message: 'You cannot delete your own account from staff management',
+      });
+    }
+
+    if (user.role === 'SUPER_ADMIN' || user.role === 'BUSINESS_OWNER') {
+      return res.status(403).json({
+        success: false,
+        message: 'Business owners and super admins cannot be deleted as staff',
+      });
+    }
+
+    // Strict tenant isolation: ensure target staff belongs to req.businessId
+    const bizId = req.businessId ? String(req.businessId) : null;
+    if (bizId) {
+      const membership = await BusinessMembership.findOne({
+        businessId: req.businessId,
+        userId: user._id,
+      }).lean();
+      const userBiz = String(user.businessId || user.currentBusinessId || '');
+      if (!membership && userBiz !== bizId) {
+        return res.status(403).json({
+          success: false,
+          code: 'BUSINESS_ACCESS_DENIED',
+          message: 'Access denied across business boundaries',
+        });
+      }
+    }
+
+    const isOwner =
+      req.user.role === 'SUPER_ADMIN' ||
+      req.user.role === 'BUSINESS_OWNER' ||
+      req.businessMembership?.role === 'OWNER';
+
+    if (!isOwner) {
+      if (user.storeId && req.activeStoreId && user.storeId.toString() !== req.activeStoreId.toString()) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied',
+        });
+      }
+      if (user.role === 'ADMIN' && req.user.role !== 'ADMIN') {
+        return res.status(403).json({
+          success: false,
+          message: 'Only business owners or admins can delete administrators',
+        });
+      }
+    }
+
+    const before = {
+      firstName: user.firstName,
+      lastName: user.lastName,
+      email: user.email,
+      role: user.role,
+    };
+
+    // Remove membership in this business
+    if (req.businessId) {
+      await BusinessMembership.deleteMany({
+        businessId: req.businessId,
+        userId: user._id,
+      });
+    }
+
+    // If user still has active memberships in other businesses, keep their user doc intact
+    // and just detach this business; otherwise soft-delete & anonymize the staff account.
+    const remainingMemberships = await BusinessMembership.countDocuments({
+      userId: user._id,
+      status: 'ACTIVE',
+    });
+
+    if (remainingMemberships === 0) {
+      user.isActive = false;
+      user.deletedAt = new Date();
+      user.deletionReason = `Deleted by ${req.user.email || req.user._id}`;
+      user.refreshToken = null;
+      user.email = `deleted_staff_${user._id}_${Date.now()}@deleted.storler.local`;
+      user.phone = '';
+      user.twoFactorEnabled = false;
+      user.twoFactorSecret = undefined;
+      await user.save();
+
+      try {
+        const PushToken = require('../models/PushToken');
+        await PushToken.updateMany({ userId: user._id }, { $set: { isActive: false } });
+      } catch {}
+    }
+
+    await AuditLog.create({
+      businessId: req.businessId || user.businessId || req.user?.currentBusinessId,
+      actorId: req.user._id,
+      actorRole: req.user.role,
+      action: 'DELETE',
+      resourceType: 'User',
+      resourceId: user._id,
+      storeId: user.storeId,
+      details: {
+        before,
+        after: { deleted: true, permanent: true },
+        metadata: {
+          ipAddress: req.ip,
+          userAgent: req.headers['user-agent'],
+          source: 'permanent_staff_delete',
+        },
+      },
+      severity: 'WARNING',
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      message: 'Staff member deleted permanently',
+    });
+  } catch (error) {
+    if (typeof next === 'function') return next(error);
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message || 'Failed to delete staff member',
     });
   }
 };
@@ -1006,7 +1152,7 @@ exports.switchStore = async (req, res) => {
  */
 exports.getUserStores = async (req, res) => {
   try {
-    const stores = await StoreService.getUserStores(req.user);
+    const stores = await StoreService.getUserStores(req.user, req.businessId);
 
     res.json({
       success: true,

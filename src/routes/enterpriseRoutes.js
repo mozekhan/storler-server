@@ -24,6 +24,7 @@ router.get('/stores-comparison', enterpriseController.getStoresComparison);
 router.get('/top-products', enterpriseController.getTopProducts);
 router.get('/consolidated-financials', enterpriseController.getConsolidatedFinancials);
 router.get('/staff', enterpriseController.getStaff);
+router.delete('/staff/:id', enterpriseController.deleteStaff);
 router.get('/inventory-overview', enterpriseController.getInventoryOverview);
 router.get('/notifications', enterpriseController.getNotifications);
 router.put('/notifications/read-all', enterpriseController.markAllNotificationsRead);

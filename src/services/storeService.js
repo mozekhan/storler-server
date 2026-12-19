@@ -7,6 +7,7 @@ const Inventory = require("../models/Inventory");
 const BaseService = require("./baseService");
 const { AppError } = require("../middleware/errorHandler");
 const { isBusinessOwnerRole } = require("../config/roles");
+const { assertSameBusiness, resolveBusinessId } = require("../utils/tenantAssert");
 
 class StoreService extends BaseService {
   /**
@@ -123,11 +124,11 @@ class StoreService extends BaseService {
       sortOrder = "desc",
     } = query;
 
-    const filter = {};
-    const resolvedBusinessId = businessId || user?.businessId;
-    if (resolvedBusinessId) {
-      filter.businessId = resolvedBusinessId;
+    const resolvedBusinessId = resolveBusinessId(businessId) || resolveBusinessId(user);
+    if (!resolvedBusinessId) {
+      throw new AppError("Business context is required to list stores", 403);
     }
+    const filter = { businessId: resolvedBusinessId };
 
     // Get stores based on user's access within the active business
     if (isBusinessOwnerRole(user.role) || user.effectiveBusinessRole === "BUSINESS_OWNER") {
@@ -199,20 +200,22 @@ class StoreService extends BaseService {
   }
 
   /**
-   * Get store by ID - with access validation
+   * Get store by ID - with strict fail-closed business + store access validation
    */
-  async getStoreById(storeId, user) {
-    // Check access
-    if (!this.hasStoreAccess(user, storeId)) {
-      throw new AppError("Access denied to this store", 403);
-    }
-
+  async getStoreById(storeId, user, businessId = null) {
     const store = await Store.findById(storeId);
     if (!store) {
       throw new AppError("Store not found", 404);
     }
 
-    const stats = await this.getStoreStats(storeId, user);
+    // Strict fail-closed tenant isolation across ALL roles (including SUPER_ADMIN / BUSINESS_OWNER)
+    assertSameBusiness(store, businessId || user, "Access denied across business boundaries");
+
+    if (!this.hasStoreAccess(user, storeId)) {
+      throw new AppError("Access denied to this store", 403);
+    }
+
+    const stats = await this.getStoreStats(storeId, user, businessId || store.businessId);
 
     return {
       ...store.toObject(),
@@ -221,10 +224,15 @@ class StoreService extends BaseService {
   }
 
   /**
-   * Get store by code
+   * Get store by code - strictly scoped to active business
    */
-  async getStoreByCode(code) {
+  async getStoreByCode(code, businessId = null) {
+    const resolvedBusinessId = resolveBusinessId(businessId);
+    if (!resolvedBusinessId) {
+      throw new AppError("Business context is required", 403);
+    }
     const store = await Store.findOne({
+      businessId: resolvedBusinessId,
       code: code.toUpperCase(),
       isActive: true,
     });
@@ -237,10 +245,14 @@ class StoreService extends BaseService {
   /**
    * Update store
    */
-  async updateStore(storeId, updateData, userId, ip, userAgent) {
+  async updateStore(storeId, updateData, userId, ip, userAgent, businessId = null) {
     const store = await Store.findById(storeId);
     if (!store) {
       throw new AppError("Store not found", 404);
+    }
+
+    if (businessId) {
+      assertSameBusiness(store, businessId, "Access denied across business boundaries");
     }
 
     const before = store.toObject();
@@ -559,12 +571,30 @@ class StoreService extends BaseService {
 
   // services/storeService.js - getStoreOptions method
 
-  async getStoreOptions(user) {
-    const filter = { isActive: true };
+  async getStoreOptions(user, businessId = null) {
+    const resolvedBusinessId = resolveBusinessId(businessId) || resolveBusinessId(user);
+    if (!resolvedBusinessId) {
+      throw new AppError("Business context is required to load store options", 403);
+    }
 
-    // ✅ FIX: Super admin sees ALL stores
-    if (user.role !== "SUPER_ADMIN") {
-      filter._id = user.storeId;
+    const filter = { isActive: true, businessId: resolvedBusinessId };
+
+    // Owners / Super Admins see all active stores strictly within their active business.
+    // Non-owner staff see only their assigned stores within that business.
+    const isOwner =
+      isBusinessOwnerRole(user?.role) ||
+      user?.role === "SUPER_ADMIN" ||
+      user?.effectiveBusinessRole === "BUSINESS_OWNER";
+
+    if (!isOwner) {
+      const allowedIds = [
+        user?.storeId?._id || user?.storeId,
+        ...(Array.isArray(user?.assignedStores)
+          ? user.assignedStores.map((s) => s?._id || s)
+          : []),
+      ].filter(Boolean);
+      if (allowedIds.length === 0) return [];
+      filter._id = { $in: allowedIds };
     }
 
     const stores = await Store.find(filter)
@@ -714,21 +744,32 @@ hasStoreAccess(user, storeId, membership = null) {
 
   // services/storeService.js - getUserStores method
 
-  async getUserStores(user) {
-    // ✅ FIX: Super admin gets ALL active stores
-    if (user.role === "SUPER_ADMIN") {
-      return await Store.find({ isActive: true }).select("_id name code");
+  async getUserStores(user, businessId = null) {
+    const resolvedBusinessId = resolveBusinessId(businessId) || resolveBusinessId(user);
+    if (!resolvedBusinessId) {
+      throw new AppError("Business context is required to load stores", 403);
     }
 
-    // For non-super admin users
+    const isOwner =
+      isBusinessOwnerRole(user?.role) ||
+      user?.role === "SUPER_ADMIN" ||
+      user?.effectiveBusinessRole === "BUSINESS_OWNER";
+
+    if (isOwner) {
+      return await Store.find({ businessId: resolvedBusinessId, isActive: true }).select("_id name code");
+    }
+
     const storeIds = [];
-    if (user.storeId) storeIds.push(user.storeId);
-    if (user.assignedStores) storeIds.push(...user.assignedStores);
+    if (user.storeId) storeIds.push(user.storeId?._id || user.storeId);
+    if (user.assignedStores) {
+      storeIds.push(...user.assignedStores.map((s) => s?._id || s));
+    }
 
     if (storeIds.length === 0) return [];
 
     return await Store.find({
       _id: { $in: storeIds },
+      businessId: resolvedBusinessId,
       isActive: true,
     }).select("_id name code");
   }
@@ -776,10 +817,14 @@ hasStoreAccess(user, storeId, membership = null) {
   }
 
   /**
-   * Get all active stores (for super admin)
+   * Get all active stores strictly within a business
    */
-  async getAllStores() {
-    return await Store.find({ isActive: true })
+  async getAllStores(businessId = null) {
+    const resolvedBusinessId = resolveBusinessId(businessId);
+    if (!resolvedBusinessId) {
+      throw new AppError("Business context is required", 403);
+    }
+    return await Store.find({ businessId: resolvedBusinessId, isActive: true })
       .select("_id name code address currency taxRate")
       .sort({ name: 1 });
   }

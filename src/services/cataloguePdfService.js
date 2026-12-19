@@ -1,4 +1,5 @@
 // src/services/cataloguePdfService.js
+const mongoose = require('mongoose');
 const Catalogue = require('../models/Catalogue');
 const Store = require('../models/Store');
 const CatalogueGenerationLog = require('../models/CatalogueGenerationLog');
@@ -6,27 +7,76 @@ const DocumentDesignService = require('./documentDesignService');
 const UnifiedDocumentRenderer = require('./unifiedDocumentRenderer');
 const { AppError } = require('../middleware/errorHandler');
 
+function mergeLiveBranding(savedSnap = {}, liveBranding = {}) {
+  const base = { ...(savedSnap || {}) };
+  const live = liveBranding || {};
+  const liveFields = [
+    'name',
+    'registeredName',
+    'tradingName',
+    'logoUrl',
+    'secondaryLogoUrl',
+    'brandIconUrl',
+    'slogan',
+    'description',
+    'registrationNumber',
+    'taxId',
+    'industry',
+    'phone',
+    'email',
+    'website',
+    'address',
+    'currency',
+    'brandColor',
+  ];
+  for (const key of liveFields) {
+    if (live[key] !== undefined && live[key] !== null && String(live[key]).trim() !== '') {
+      base[key] = live[key];
+    }
+  }
+  if (live.socialHandles && typeof live.socialHandles === 'object') {
+    base.socialHandles = { ...(base.socialHandles || {}), ...live.socialHandles };
+  }
+  return base;
+}
+
 class CataloguePdfService {
   async generatePdfBuffer({ businessId, catalogueId, userId, templateOverrideId = null, designOverride = null }) {
     const startMs = Date.now();
     const catalogue = await Catalogue.findOne({ _id: catalogueId, businessId });
     if (!catalogue) throw new AppError('Catalogue not found', 404);
 
-    // Resolve design configuration: explicit override -> saved catalogue designConfiguration -> selectedTemplateId / legacy template
-    let designConfig = designOverride || catalogue.designConfiguration || null;
-    if (!designConfig || templateOverrideId) {
-      const resolved = await DocumentDesignService.resolveTemplate({
-        businessId,
-        templateIdOrCode: templateOverrideId || catalogue.selectedTemplateId || catalogue.templateCode || catalogue.template,
-        documentType: 'CATALOGUE',
-      });
-      designConfig = designOverride || resolved.designConfiguration;
+    // Resolve design configuration:
+    // 1. Explicit designOverride
+    // 2. Explicit templateOverrideId OR live custom template (ObjectId) so Studio edits apply
+    // 3. Saved catalogue.designConfiguration
+    // 4. Resolved template / business default fallback
+    let designConfig = designOverride || null;
+    const isCustomTemplateRef =
+      !designConfig &&
+      !templateOverrideId &&
+      catalogue.selectedTemplateId &&
+      mongoose.Types.ObjectId.isValid(String(catalogue.selectedTemplateId));
+
+    if (!designConfig && (templateOverrideId || isCustomTemplateRef || !catalogue.designConfiguration)) {
+      try {
+        const resolved = await DocumentDesignService.resolveTemplate({
+          businessId,
+          templateIdOrCode: templateOverrideId || catalogue.selectedTemplateId || catalogue.templateCode || catalogue.template,
+          documentType: 'CATALOGUE',
+        });
+        designConfig = resolved.designConfiguration;
+      } catch {
+        designConfig = catalogue.designConfiguration || null;
+      }
+    }
+    if (!designConfig) {
+      designConfig = catalogue.designConfiguration || {};
     }
 
-    const baseBranding =
-      catalogue.brandingSnapshot ||
-      catalogue.businessProfileSnapshot ||
-      (await DocumentDesignService.getBusinessBranding(businessId).catch(() => ({})));
+    const liveBranding = await DocumentDesignService.getBusinessBranding(businessId).catch(() => ({}));
+    const savedBranding = catalogue.brandingSnapshot || catalogue.businessProfileSnapshot || {};
+    const baseBranding = mergeLiveBranding(savedBranding, liveBranding);
 
     let storeSnap = catalogue.storeSnapshot || null;
     if (!storeSnap && catalogue.storeId) {
@@ -58,10 +108,14 @@ class CataloguePdfService {
         : {}),
     });
 
-    const publicBase = process.env.PUBLIC_API_URL || process.env.API_BASE_URL || '';
+    const webBase =
+      process.env.ENTERPRISE_WEB_URL ||
+      process.env.PUBLIC_WEB_URL ||
+      process.env.FRONTEND_URL ||
+      '';
     const publicShareUrl =
-      catalogue.shareToken && publicBase
-        ? `${publicBase.replace(/\/$/, '')}/api/public/catalogues/${catalogue.shareToken}`
+      catalogue.shareToken && webBase
+        ? `${webBase.replace(/\/$/, '')}/c/${catalogue.shareToken}`
         : null;
 
     try {

@@ -10,6 +10,8 @@ router.post('/refresh', rateLimiters.auth, authController.refreshToken);
 router.post('/logout', protect, authController.logout);
 router.get('/me', protect, authController.getCurrentUser);
 router.put('/change-password', protect, authController.changePassword);
+router.delete('/delete-account', protect, authController.deleteAccount);
+router.post('/delete-account', protect, authController.deleteAccount);
 router.post('/reset-password', rateLimiters.auth, authController.resetPassword);
 router.post('/confirm-reset-password', rateLimiters.auth, authController.confirmResetPassword);
 

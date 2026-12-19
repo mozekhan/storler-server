@@ -158,3 +158,72 @@ test('featureCatalog resolves usage statuses and minimum required plans dynamica
   assert.equal(reqMap.aiProductStudio, 'PRO');
   assert.equal(reqMap.productCatalogue, 'ENTERPRISE');
 });
+
+test('getNormalizedPublicPlans never leaks MongoDB fields (_id, code, name, etc.) into features or limits', async () => {
+  const Plan = require('../src/models/Plan');
+  const { getNormalizedPublicPlans, FEATURE_METADATA, LIMIT_METADATA } = require('../src/utils/featureCatalog');
+  const origFind = Plan.find;
+
+  Plan.find = () => ({
+    sort: () => ({
+      lean: async () => [
+        {
+          _id: '65f000000000000000000001',
+          code: 'FREE',
+          name: 'Free',
+          description: 'Starter tier',
+          priceNGN: 0,
+          priceUSD: 0,
+          interval: 'MONTHLY',
+          isActive: true,
+          isPublic: true,
+          sortOrder: 1,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          __v: 0,
+          features: { warehouseManagement: false },
+          limits: { products: 40 },
+        },
+        {
+          _id: '65f000000000000000000002',
+          code: 'PRO',
+          name: 'Professional',
+          priceNGN: 8500,
+          isActive: true,
+          isPublic: true,
+          sortOrder: 3,
+          features: { advancedReports: true, aiProductStudio: true },
+          limits: { stores: 5 },
+        },
+      ],
+    }),
+  });
+
+  try {
+    const plans = await getNormalizedPublicPlans();
+    assert.equal(plans.length, 2);
+
+    const allowedFeatureKeys = new Set(Object.keys(FEATURE_METADATA));
+    const allowedLimitKeys = new Set(Object.keys(LIMIT_METADATA));
+
+    for (const p of plans) {
+      for (const [k, v] of Object.entries(p.features)) {
+        assert.ok(allowedFeatureKeys.has(k), `Unexpected non-feature key leaked into plan.features: ${k}`);
+        assert.equal(typeof v, 'boolean', `Feature ${k} must be boolean`);
+      }
+      for (const [k, v] of Object.entries(p.limits)) {
+        assert.ok(allowedLimitKeys.has(k), `Unexpected non-limit key leaked into plan.limits: ${k}`);
+        assert.equal(typeof v, 'number', `Limit ${k} must be number`);
+      }
+      assert.equal(p.features._id, undefined);
+      assert.equal(p.features.code, undefined);
+      assert.equal(p.features.name, undefined);
+    }
+
+    // Verify DB limit overrides are preserved
+    assert.equal(plans[0].limits.products, 40);
+    assert.equal(plans[1].limits.stores, 5);
+  } finally {
+    Plan.find = origFind;
+  }
+});

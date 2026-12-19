@@ -225,15 +225,41 @@ async function getNormalizedPublicPlans() {
   return dbPlans.map((p) => {
     const code = String(p.code || '').toUpperCase();
     const def = PLAN_DEFAULTS[code];
-    const merged = mergePlanEntitlements(code, null, p);
+    const merged = mergePlanEntitlements(
+      code,
+      {},
+      toPlainMap(p.features),
+      {},
+      toPlainMap(p.limits),
+    );
+
+    // Strictly whitelist canonical feature & limit keys so MongoDB fields (_id, code, name, etc.) can never leak
+    const cleanFeatures = {};
+    for (const key of Object.keys(FEATURE_METADATA)) {
+      cleanFeatures[key] = merged.features?.[key] === true;
+    }
+
+    const cleanLimits = {};
+    for (const key of Object.keys(LIMIT_METADATA)) {
+      const val = merged.limits?.[key];
+      cleanLimits[key] = typeof val === 'number' && Number.isFinite(val) ? val : 0;
+    }
+
     return {
-      ...p,
+      _id: p._id,
       code,
       name: p.name || def?.name || code,
       description: p.description || def?.description || '',
-      features: merged.features,
-      limits: merged.limits,
+      tagline: p.tagline || '',
+      ctaLabel: p.ctaLabel || '',
+      priceNGN: Number(p.priceNGN ?? def?.priceNGN ?? 0),
+      priceUSD: Number(p.priceUSD ?? def?.priceUSD ?? 0),
+      interval: p.interval || def?.interval || 'MONTHLY',
+      trialDays: Number(p.trialDays ?? def?.trialDays ?? 0),
+      sortOrder: Number(p.sortOrder ?? def?.sortOrder ?? 0),
       isHighlighted: typeof p.isHighlighted === 'boolean' ? p.isHighlighted : code === 'PRO',
+      features: cleanFeatures,
+      limits: cleanLimits,
     };
   });
 }

@@ -1,12 +1,10 @@
 // services/emailService.js
-// Centralized transactional & bulk email service powered by Resend.
+// Centralized transactional & bulk email service powered by Resend via ResendEmailAdapter.
+// Ensures every email receives EmailSuppression checks, EmailDelivery tracking,
+// unified notificationConfig env vars, and branded Storler templates.
 
-let Resend = null;
-try {
-  ({ Resend } = require('resend'));
-} catch (_) {
-  Resend = null;
-}
+const { getNotificationConfig } = require('../config/notificationConfig');
+const resendEmailAdapter = require('./resendEmailAdapter');
 
 const CATEGORY_META = {
   PROMOTION: { label: 'Promotion', badgeBg: '#EEF2FF', badgeColor: '#4338CA', accent: '#4F46E5' },
@@ -17,6 +15,18 @@ const CATEGORY_META = {
   MAINTENANCE: { label: 'Scheduled Maintenance', badgeBg: '#F3E8FF', badgeColor: '#7E22CE', accent: '#9333EA' },
   TRANSACTIONAL: { label: 'Storler Update', badgeBg: '#EEF2FF', badgeColor: '#4338CA', accent: '#4F46E5' },
 };
+
+const MARKETING_CATEGORIES = new Set(['PROMOTION', 'NEWSLETTER', 'DISCOUNT_OFFER', 'MARKETING']);
+
+function mapToDeliveryCategory(category = 'TRANSACTIONAL') {
+  const c = String(category || 'TRANSACTIONAL').toUpperCase();
+  if (c === 'SECURITY') return 'SECURITY';
+  if (MARKETING_CATEGORIES.has(c)) return 'MARKETING';
+  if (c === 'BILLING') return 'BILLING';
+  if (c === 'ONBOARDING') return 'ONBOARDING';
+  if (c === 'OPERATIONS') return 'OPERATIONS';
+  return 'PLATFORM';
+}
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -35,20 +45,33 @@ function renderStorlerEmailTemplate({
   ctaLabel = '',
   ctaUrl = '',
   footerNote = '',
+  unsubscribeUrl = '',
 }) {
+  const cfg = getNotificationConfig();
   const meta = CATEGORY_META[category] || CATEGORY_META.TRANSACTIONAL;
-  const appUrl = process.env.PUBLIC_WEB_URL || process.env.ENTERPRISE_WEB_URL || 'https://storler.com';
+  const appUrl = cfg.appPublicUrl || 'https://storler.com';
+  const replyTo = cfg.emailReplyTo || 'support@storler.com';
   const year = new Date().getFullYear();
 
   const ctaBlock =
     ctaLabel && ctaUrl
       ? `<div style="margin: 28px 0 12px;">
            <a href="${escapeHtml(ctaUrl)}"
+              target="_blank"
+              rel="noopener noreferrer"
               style="display:inline-block;background:${meta.accent};color:#ffffff;text-decoration:none;font-weight:700;font-size:14px;padding:12px 24px;border-radius:10px;">
              ${escapeHtml(ctaLabel)}
            </a>
          </div>`
       : '';
+
+  const unsubBlock = unsubscribeUrl
+    ? `<p style="margin:8px 0 0;font-size:11px;color:#9CA3AF;">
+         Prefer not to receive marketing emails?
+         <a href="${escapeHtml(unsubscribeUrl)}" style="color:#6B7280;text-decoration:underline;">Unsubscribe instantly</a>.
+         Essential security and account notices are unaffected.
+       </p>`
+    : '';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -64,15 +87,14 @@ function renderStorlerEmailTemplate({
       <td align="center">
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #E5E7EB;box-shadow:0 4px 20px rgba(23,32,51,0.06);">
           <tr>
-            <td style="background:#17152F;padding:22px 28px;">
+            <td style="background:linear-gradient(135deg,#0F172A 0%,#1E1B4B 100%);padding:22px 28px;">
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
                 <tr>
-                  <td>
-                    <span style="font-size:20px;font-weight:800;letter-spacing:-0.4px;color:#ffffff;">
-                      storler<span style="color:#818CF8;">.</span>
-                    </span>
+                  <td style="vertical-align:middle;">
+                    <img src="${escapeHtml(appUrl)}/storler-brand-assets/png/storler-icon-64.png" alt="Storler" width="30" height="30" style="vertical-align:middle;border-radius:7px;margin-right:10px;display:inline-block;" />
+                    <span style="font-size:20px;font-weight:800;letter-spacing:0.3px;color:#ffffff;vertical-align:middle;">STORLER</span>
                   </td>
-                  <td align="right">
+                  <td align="right" style="vertical-align:middle;">
                     <span style="display:inline-block;background:${meta.badgeBg};color:${meta.badgeColor};font-size:11px;font-weight:700;padding:4px 10px;border-radius:999px;text-transform:uppercase;letter-spacing:0.5px;">
                       ${escapeHtml(meta.label)}
                     </span>
@@ -95,8 +117,10 @@ function renderStorlerEmailTemplate({
               ${footerNote ? `<p style="margin:0 0 6px;">${escapeHtml(footerNote)}</p>` : ''}
               <p style="margin:0;">
                 &copy; ${year} Storler. All rights reserved. &middot;
+                <a href="mailto:${escapeHtml(replyTo)}" style="color:#4F46E5;text-decoration:none;">${escapeHtml(replyTo)}</a> &middot;
                 <a href="${escapeHtml(appUrl)}" style="color:#4F46E5;text-decoration:none;">Visit Storler</a>
               </p>
+              ${unsubBlock}
             </td>
           </tr>
         </table>
@@ -108,58 +132,73 @@ function renderStorlerEmailTemplate({
 }
 
 class EmailService {
-  constructor() {
-    this._client = null;
-  }
-
-  getClient() {
-    if (this._client) return this._client;
-    const apiKey = process.env.RESEND_API_KEY;
-    if (!apiKey || !Resend) return null;
-    this._client = new Resend(apiKey);
-    return this._client;
-  }
-
   getFromAddress() {
-    return process.env.RESEND_FROM_EMAIL || 'Storler <no-reply@storler.com>';
+    return getNotificationConfig().emailFrom;
   }
 
   isConfigured() {
-    return Boolean(process.env.RESEND_API_KEY && Resend);
+    return getNotificationConfig().resendConfigured;
   }
 
-  async sendEmail({ to, subject, html, text, replyTo }) {
+  async sendEmail({
+    to,
+    subject,
+    html,
+    text,
+    category = 'TRANSACTIONAL',
+    isMarketing = false,
+    isMandatory = false,
+    templateKey = 'transactional_email',
+    businessId = null,
+    idempotencyKey = undefined,
+  }) {
     if (!to) return { skipped: true, reason: 'No recipient' };
-    const recipients = Array.isArray(to) ? to.filter(Boolean) : [to];
+    const recipients = (Array.isArray(to) ? to : [to])
+      .map((r) => String(r || '').trim().toLowerCase())
+      .filter(Boolean);
     if (recipients.length === 0) return { skipped: true, reason: 'Empty recipients' };
 
-    const client = this.getClient();
-    if (!client) {
-      console.log(`[EmailService][DRY_RUN] To=${recipients.join(',')} Subject="${subject}"`);
-      return { dryRun: true, sent: recipients.length };
+    const deliveryCategory = mapToDeliveryCategory(category);
+    const results = [];
+
+    for (const recipient of recipients) {
+      const res = await resendEmailAdapter.sendTrackedEmail({
+        to: recipient,
+        subject,
+        html,
+        text,
+        templateKey,
+        category: deliveryCategory,
+        isMarketing: Boolean(isMarketing || MARKETING_CATEGORIES.has(String(category).toUpperCase())),
+        isMandatory: Boolean(isMandatory || deliveryCategory === 'SECURITY'),
+        businessId,
+        idempotencyKey: idempotencyKey ? `${idempotencyKey}:${recipient}` : undefined,
+      });
+
+      if (res.status === 'FAILED') {
+        throw new Error(res.error || 'Failed to send email via Resend');
+      }
+      results.push(res);
     }
 
-    const payload = {
-      from: this.getFromAddress(),
-      to: recipients,
-      subject,
-      html,
-      ...(text ? { text } : {}),
-      ...(replyTo || process.env.RESEND_REPLY_TO ? { replyTo: replyTo || process.env.RESEND_REPLY_TO } : {}),
+    const first = results[0] || {};
+    if (first.status === 'DRY_RUN') {
+      return { dryRun: true, sent: results.length, deliveryId: first.deliveryId };
+    }
+    if (first.status === 'SUPPRESSED') {
+      return { suppressed: true, sent: 0, reason: first.reason, deliveryId: first.deliveryId };
+    }
+    return {
+      id: first.providerMessageId || null,
+      sent: results.filter((r) => r.status === 'SENT').length,
+      deliveryId: first.deliveryId,
     };
-
-    const { data, error } = await client.emails.send(payload);
-    if (error) {
-      console.error('[EmailService] Resend error:', error);
-      throw new Error(error.message || 'Failed to send email via Resend');
-    }
-    return { id: data?.id, sent: recipients.length };
   }
 
   // ---- Transactional Emails ----
 
   async sendWelcomeEmail({ to, name }) {
-    const publicUrl = process.env.PUBLIC_WEB_URL || 'https://storler.com';
+    const { appPublicUrl } = getNotificationConfig();
     const html = renderStorlerEmailTemplate({
       category: 'TRANSACTIONAL',
       headline: `Welcome to Storler, ${name || 'there'}!`,
@@ -175,9 +214,15 @@ class EmailService {
         </ul>
       `,
       ctaLabel: 'Open Storler',
-      ctaUrl: `${publicUrl}/login`,
+      ctaUrl: `${appPublicUrl}/login`,
     });
-    return this.sendEmail({ to, subject: 'Welcome to Storler — Your Account is Ready', html });
+    return this.sendEmail({
+      to,
+      subject: 'Welcome to Storler — Your Account is Ready',
+      html,
+      category: 'ONBOARDING',
+      templateKey: 'welcome_user',
+    });
   }
 
   async sendLoginAlertEmail({ to, name, ipAddress, userAgent, timestamp = new Date() }) {
@@ -195,7 +240,14 @@ class EmailService {
         <p>If this was you, no action is needed. If you do not recognize this sign-in, please change your password immediately.</p>
       `,
     });
-    return this.sendEmail({ to, subject: 'Security Notice: New Sign-In to Your Storler Account', html });
+    return this.sendEmail({
+      to,
+      subject: 'Security Notice: New Sign-In to Your Storler Account',
+      html,
+      category: 'SECURITY',
+      isMandatory: true,
+      templateKey: 'security_login_alert',
+    });
   }
 
   async sendPasswordChangedEmail({ to, name }) {
@@ -208,11 +260,18 @@ class EmailService {
         <p>If you did not request a password change, please contact support immediately.</p>
       `,
     });
-    return this.sendEmail({ to, subject: 'Security Alert: Your Storler Password Was Changed', html });
+    return this.sendEmail({
+      to,
+      subject: 'Security Alert: Your Storler Password Was Changed',
+      html,
+      category: 'SECURITY',
+      isMandatory: true,
+      templateKey: 'security_password_changed',
+    });
   }
 
   async sendStaffWelcomeEmail({ to, name, businessName, role, tempPassword }) {
-    const publicUrl = process.env.PUBLIC_WEB_URL || 'https://storler.com';
+    const { appPublicUrl } = getNotificationConfig();
     const html = renderStorlerEmailTemplate({
       category: 'TRANSACTIONAL',
       headline: `You've been added to ${businessName || 'a Storler workspace'}`,
@@ -226,13 +285,19 @@ class EmailService {
         <p>Please sign in and update your password right away.</p>
       `,
       ctaLabel: 'Sign In to Storler',
-      ctaUrl: `${publicUrl}/login`,
+      ctaUrl: `${appPublicUrl}/login`,
     });
-    return this.sendEmail({ to, subject: `Invitation to join ${businessName || 'Storler'}`, html });
+    return this.sendEmail({
+      to,
+      subject: `Invitation to join ${businessName || 'Storler'}`,
+      html,
+      category: 'ONBOARDING',
+      templateKey: 'staff_invitation',
+    });
   }
 
   async sendSubscriptionActivatedEmail({ to, ownerName, businessName, planName, currentPeriodEnd }) {
-    const enterpriseUrl = process.env.ENTERPRISE_WEB_URL || process.env.PUBLIC_WEB_URL || 'https://storler.com';
+    const { enterpriseWebUrl } = getNotificationConfig();
     const expiryText = currentPeriodEnd ? new Date(currentPeriodEnd).toDateString() : 'Active';
     const html = renderStorlerEmailTemplate({
       category: 'TRANSACTIONAL',
@@ -244,13 +309,20 @@ class EmailService {
         <p>All features included in your plan have been unlocked immediately.</p>
       `,
       ctaLabel: 'Go to Dashboard',
-      ctaUrl: enterpriseUrl,
+      ctaUrl: enterpriseWebUrl,
     });
-    return this.sendEmail({ to, subject: `Storler Subscription Activated — ${planName}`, html });
+    return this.sendEmail({
+      to,
+      subject: `Storler Subscription Activated — ${planName}`,
+      html,
+      category: 'BILLING',
+      isMandatory: true,
+      templateKey: 'subscription_activated',
+    });
   }
 
   async sendSubscriptionExpiringSoonEmail({ to, ownerName, businessName, planName, daysLeft, expiresAt }) {
-    const publicUrl = process.env.PUBLIC_WEB_URL || 'https://storler.com';
+    const { appPublicUrl } = getNotificationConfig();
     const html = renderStorlerEmailTemplate({
       category: 'INFORMATION',
       headline: `Your ${planName} plan expires in ${daysLeft} day${daysLeft === 1 ? '' : 's'}`,
@@ -260,17 +332,20 @@ class EmailService {
         <p>Renew before expiry to avoid interruption to your POS, warehouse, reporting, and enterprise features. All your data always remains safe.</p>
       `,
       ctaLabel: 'Renew Subscription',
-      ctaUrl: `${publicUrl}/login`,
+      ctaUrl: `${appPublicUrl}/login`,
     });
     return this.sendEmail({
       to,
       subject: `Action Needed: Your Storler ${planName} plan expires in ${daysLeft} day${daysLeft === 1 ? '' : 's'}`,
       html,
+      category: 'BILLING',
+      isMandatory: true,
+      templateKey: 'subscription_expiring_soon',
     });
   }
 
   async sendSubscriptionGracePeriodEmail({ to, ownerName, businessName, planName, gracePeriodEnd }) {
-    const publicUrl = process.env.PUBLIC_WEB_URL || 'https://storler.com';
+    const { appPublicUrl } = getNotificationConfig();
     const html = renderStorlerEmailTemplate({
       category: 'SECURITY',
       headline: 'Subscription Past Due — Grace Period Active',
@@ -281,17 +356,20 @@ class EmailService {
         <p>After the grace period ends, your workspace will switch to <strong>read-only mode</strong> until renewed (no data will be deleted).</p>
       `,
       ctaLabel: 'Renew Now',
-      ctaUrl: `${publicUrl}/login`,
+      ctaUrl: `${appPublicUrl}/login`,
     });
     return this.sendEmail({
       to,
       subject: `Grace Period Active: Renew ${businessName || 'Your Storler Subscription'}`,
       html,
+      category: 'BILLING',
+      isMandatory: true,
+      templateKey: 'subscription_grace_period',
     });
   }
 
   async sendSubscriptionExpiredEmail({ to, ownerName, businessName, planName }) {
-    const publicUrl = process.env.PUBLIC_WEB_URL || 'https://storler.com';
+    const { appPublicUrl } = getNotificationConfig();
     const html = renderStorlerEmailTemplate({
       category: 'SECURITY',
       headline: 'Your Subscription Has Expired (Read-Only Mode)',
@@ -306,12 +384,15 @@ class EmailService {
         </ul>
       `,
       ctaLabel: 'Renew Subscription',
-      ctaUrl: `${publicUrl}/login`,
+      ctaUrl: `${appPublicUrl}/login`,
     });
     return this.sendEmail({
       to,
       subject: `Subscription Expired: ${businessName || 'Your Storler Workspace'} is in Read-Only Mode`,
       html,
+      category: 'BILLING',
+      isMandatory: true,
+      templateKey: 'subscription_expired',
     });
   }
 
@@ -328,7 +409,13 @@ class EmailService {
       ctaLabel: shareUrl ? 'View Quotation' : '',
       ctaUrl: shareUrl || '',
     });
-    return this.sendEmail({ to, subject: `Quotation ${quotationNumber} from ${businessName || 'Storler'}`, html });
+    return this.sendEmail({
+      to,
+      subject: `Quotation ${quotationNumber} from ${businessName || 'Storler'}`,
+      html,
+      category: 'OPERATIONS',
+      templateKey: 'quotation_shared',
+    });
   }
 
   async sendLowStockAlertEmail({ to, ownerName, businessName, storeName, productName, currentStock, minStock }) {
@@ -341,10 +428,16 @@ class EmailService {
         <p><strong>Current Quantity:</strong> ${Number(currentStock || 0)} &nbsp;|&nbsp; <strong>Reorder Threshold:</strong> ${Number(minStock || 0)}</p>
       `,
     });
-    return this.sendEmail({ to, subject: `Low Stock Alert: ${productName}`, html });
+    return this.sendEmail({
+      to,
+      subject: `Low Stock Alert: ${productName}`,
+      html,
+      category: 'OPERATIONS',
+      templateKey: 'low_stock_alert',
+    });
   }
 
-  // ---- Admin Bulk Email ----
+  // ---- Admin Bulk Email (tracked, suppression-aware, RFC-8058 unsubscribe) ----
 
   async sendBulkEmail({
     recipients = [],
@@ -365,73 +458,77 @@ class EmailService {
     );
 
     if (uniqueEmails.length === 0) {
-      return { totalRecipients: 0, sentCount: 0, failedCount: 0, status: 'FAILED', errorSummary: 'No valid recipients found' };
+      return { totalRecipients: 0, sentCount: 0, failedCount: 0, suppressedCount: 0, status: 'FAILED', errorSummary: 'No valid recipients found' };
     }
 
-    const html = renderStorlerEmailTemplate({
-      category,
-      headline: headline || subject,
-      bodyHtml,
-      ctaLabel,
-      ctaUrl,
-      footerNote: 'You are receiving this email as a registered Storler user.',
-    });
+    const cfg = getNotificationConfig();
+    const isMarketing = MARKETING_CATEGORIES.has(String(category || '').toUpperCase());
+    const isMandatory = String(category || '').toUpperCase() === 'SECURITY';
+    const deliveryCategory = mapToDeliveryCategory(category);
 
-    const client = this.getClient();
-    if (!client) {
-      console.log(`[EmailService][BULK DRY_RUN] Category=${category} Recipients=${uniqueEmails.length} Subject="${subject}"`);
+    let sentCount = 0;
+    let failedCount = 0;
+    let suppressedCount = 0;
+    let dryRunCount = 0;
+    const errors = [];
+    const CONCURRENCY = 10;
+
+    for (let i = 0; i < uniqueEmails.length; i += CONCURRENCY) {
+      const slice = uniqueEmails.slice(i, i + CONCURRENCY);
+      const batchResults = await Promise.allSettled(
+        slice.map((email) => {
+          const unsubscribeUrl = isMarketing
+            ? `${cfg.publicApiUrl}/api/public/notifications/unsubscribe?token=${encodeURIComponent(
+                resendEmailAdapter.createUnsubscribeToken(email),
+              )}`
+            : '';
+          const html = renderStorlerEmailTemplate({
+            category,
+            headline: headline || subject,
+            bodyHtml,
+            ctaLabel,
+            ctaUrl,
+            footerNote: 'You are receiving this email as a registered Storler user.',
+            unsubscribeUrl,
+          });
+          return resendEmailAdapter.sendTrackedEmail({
+            to: email,
+            subject,
+            html,
+            templateKey: 'bulk_announcement',
+            category: deliveryCategory,
+            isMarketing,
+            isMandatory,
+          });
+        }),
+      );
+
+      for (const r of batchResults) {
+        if (r.status === 'fulfilled') {
+          const st = r.value?.status;
+          if (st === 'SENT') sentCount += 1;
+          else if (st === 'DRY_RUN') dryRunCount += 1;
+          else if (st === 'SUPPRESSED') suppressedCount += 1;
+          else {
+            failedCount += 1;
+            if (r.value?.error) errors.push(r.value.error);
+          }
+        } else {
+          failedCount += 1;
+          errors.push(r.reason?.message || 'Send failed');
+        }
+      }
+    }
+
+    if (dryRunCount > 0 && sentCount === 0 && failedCount === 0) {
       return {
         totalRecipients: uniqueEmails.length,
-        sentCount: uniqueEmails.length,
+        sentCount: dryRunCount,
         failedCount: 0,
+        suppressedCount,
         status: 'DRY_RUN',
         errorSummary: 'RESEND_API_KEY not configured — logged as dry run.',
       };
-    }
-
-    const from = this.getFromAddress();
-    const replyTo = process.env.RESEND_REPLY_TO || undefined;
-    const CHUNK_SIZE = 100;
-    let sentCount = 0;
-    let failedCount = 0;
-    const errors = [];
-
-    for (let i = 0; i < uniqueEmails.length; i += CHUNK_SIZE) {
-      const chunk = uniqueEmails.slice(i, i + CHUNK_SIZE);
-      const batchPayload = chunk.map((email) => ({
-        from,
-        to: [email],
-        subject,
-        html,
-        ...(replyTo ? { replyTo } : {}),
-      }));
-
-      try {
-        if (client.batch && typeof client.batch.send === 'function') {
-          const { error } = await client.batch.send(batchPayload);
-          if (error) {
-            failedCount += chunk.length;
-            errors.push(error.message || 'Batch send error');
-          } else {
-            sentCount += chunk.length;
-          }
-        } else {
-          const results = await Promise.allSettled(
-            batchPayload.map((item) => client.emails.send(item)),
-          );
-          for (const r of results) {
-            if (r.status === 'fulfilled' && !r.value?.error) {
-              sentCount += 1;
-            } else {
-              failedCount += 1;
-              errors.push(r.reason?.message || r.value?.error?.message || 'Send failed');
-            }
-          }
-        }
-      } catch (err) {
-        failedCount += chunk.length;
-        errors.push(err.message || 'Unexpected batch error');
-      }
     }
 
     const status =
@@ -441,6 +538,7 @@ class EmailService {
       totalRecipients: uniqueEmails.length,
       sentCount,
       failedCount,
+      suppressedCount,
       status,
       errorSummary: errors.slice(0, 5).join('; '),
     };

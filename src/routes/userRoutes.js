@@ -44,6 +44,12 @@ router.post(
 router.put("/:id", rbacMiddleware(["user:update"]), userController.updateUser);
 
 router.delete(
+  "/:id/permanent",
+  rbacMiddleware(["user:create"]),
+  userController.permanentlyDeleteUser,
+);
+
+router.delete(
   "/:id",
   rbacMiddleware(["user:create"]),
   userController.deleteUser,

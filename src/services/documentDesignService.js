@@ -477,8 +477,14 @@ class DocumentDesignService {
     const business = await Business.findById(businessId);
     if (!business) throw new AppError('Business not found', 404);
 
+    const sanitizeAssetUrl = (val) => {
+      const s = String(val || '').trim();
+      if (s.startsWith('data:image/')) return s.slice(0, 3_000_000);
+      return s.slice(0, 1000);
+    };
+
     if (payload.name !== undefined) business.name = sanitizeText(payload.name, 120) || business.name;
-    if (payload.logoUrl !== undefined) business.logoUrl = String(payload.logoUrl || '').trim().slice(0, 1000);
+    if (payload.logoUrl !== undefined) business.logoUrl = sanitizeAssetUrl(payload.logoUrl);
     if (payload.phone !== undefined) business.phone = sanitizeText(payload.phone, 40);
     if (payload.email !== undefined) business.email = sanitizeText(payload.email, 120);
     if (payload.website !== undefined) business.website = sanitizeText(payload.website, 200);
@@ -490,8 +496,8 @@ class DocumentDesignService {
     const db = business.documentBranding || {};
     if (payload.registeredName !== undefined) db.registeredName = sanitizeText(payload.registeredName, 140);
     if (payload.tradingName !== undefined) db.tradingName = sanitizeText(payload.tradingName, 140);
-    if (payload.secondaryLogoUrl !== undefined) db.secondaryLogoUrl = String(payload.secondaryLogoUrl || '').trim().slice(0, 1000);
-    if (payload.brandIconUrl !== undefined) db.brandIconUrl = String(payload.brandIconUrl || '').trim().slice(0, 1000);
+    if (payload.secondaryLogoUrl !== undefined) db.secondaryLogoUrl = sanitizeAssetUrl(payload.secondaryLogoUrl);
+    if (payload.brandIconUrl !== undefined) db.brandIconUrl = sanitizeAssetUrl(payload.brandIconUrl);
     if (payload.slogan !== undefined) db.slogan = sanitizeText(payload.slogan, 180);
     if (payload.description !== undefined) db.description = sanitizeText(payload.description, 600);
     if (payload.taxId !== undefined) db.taxId = sanitizeText(payload.taxId, 80);
@@ -555,19 +561,39 @@ class DocumentDesignService {
     let assetUrl = '';
 
     if (cfg.isConfigured) {
-      const uploaded = await CloudinaryService.uploadImageBuffer({
-        buffer,
-        mimeType: mimeType || 'image/png',
-        businessId,
-        storeId: 'branding',
-        productId: assetType,
-        stage: 'original',
-      });
-      assetUrl = uploaded.url;
-    } else {
-      // Safe base64 data URI fallback for environments without Cloudinary configured
-      const safeMime = ['image/png', 'image/jpeg', 'image/webp'].includes(mimeType) ? mimeType : 'image/png';
-      assetUrl = `data:${safeMime};base64,${buffer.toString('base64')}`;
+      try {
+        const uploaded = await CloudinaryService.uploadToCloudinary(buffer, {
+          businessId,
+          storeId: 'branding',
+          productId: assetType,
+          stage: 'original',
+          filename: `${assetType}.png`,
+          mimeType: mimeType || 'image/png',
+        });
+        assetUrl = uploaded.url;
+      } catch (cloudErr) {
+        console.warn('[DocumentDesignService.uploadBrandLogo] Cloudinary upload failed, falling back to data URI:', cloudErr?.message);
+      }
+    }
+
+    if (!assetUrl) {
+      // Safe compact PNG base64 data URI fallback for environments without Cloudinary or transient cloud failures
+      let outBuf = buffer;
+      let safeMime = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif'].includes(mimeType)
+        ? (mimeType === 'image/jpg' ? 'image/jpeg' : mimeType)
+        : 'image/png';
+      try {
+        const sharp = require('sharp');
+        outBuf = await sharp(buffer, { failOnError: false })
+          .rotate()
+          .resize(512, 512, { fit: 'inside', withoutEnlargement: true })
+          .png({ compressionLevel: 8 })
+          .toBuffer();
+        safeMime = 'image/png';
+      } catch {
+        // Keep original buffer if sharp conversion fails
+      }
+      assetUrl = `data:${safeMime};base64,${outBuf.toString('base64')}`;
     }
 
     const fieldMap = {

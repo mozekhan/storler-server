@@ -16,9 +16,12 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 8 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
-    const allowed = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
-    if (allowed.includes(file.mimetype)) return cb(null, true);
-    return cb(new Error('Only JPEG, PNG, and WebP images are supported'));
+    const allowed = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif'];
+    const extOk = /\.(jpe?g|png|webp|gif)$/i.test(file.originalname || '');
+    if (allowed.includes(file.mimetype) || (file.mimetype === 'application/octet-stream' && extOk)) {
+      return cb(null, true);
+    }
+    return cb(new Error('Only JPEG, PNG, GIF, and WebP images are supported'));
   },
 });
 

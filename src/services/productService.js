@@ -440,13 +440,19 @@ async getProductById(productId, user) {
   /**
    * Get user's accessible stores for product creation
    */
-  async getUserStores(user) {
+  async getUserStores(user, businessId = null) {
     const userBusinessId = (
-      user.businessId?._id ||
-      user.businessId ||
-      user.currentBusinessId?._id ||
-      user.currentBusinessId
+      businessId?._id ||
+      businessId ||
+      user?.businessId?._id ||
+      user?.businessId ||
+      user?.currentBusinessId?._id ||
+      user?.currentBusinessId
     )?.toString();
+    if (!userBusinessId) {
+      throw new AppError("Business context is required to load stores", 403);
+    }
+
     const isMultiStoreAdmin =
       user.role === "BUSINESS_OWNER" ||
       user.role === "SUPER_ADMIN" ||
@@ -455,16 +461,18 @@ async getProductById(productId, user) {
       user.effectiveBusinessRole === "ADMIN";
 
     if (isMultiStoreAdmin) {
-      const filter = { isActive: true };
-      if (userBusinessId) filter.businessId = userBusinessId;
-      return await Store.find(filter)
+      return await Store.find({ businessId: userBusinessId, isActive: true })
         .select("_id name code")
         .sort({ name: 1 });
     }
 
-    // For non-super admins, only return their store
+    // For non-super admins, only return their store strictly within their active business
     if (user.storeId) {
-      const store = await Store.findById(user.storeId)
+      const store = await Store.findOne({
+        _id: user.storeId?._id || user.storeId,
+        businessId: userBusinessId,
+        isActive: true,
+      })
         .select("_id name code")
         .lean();
       return store ? [store] : [];

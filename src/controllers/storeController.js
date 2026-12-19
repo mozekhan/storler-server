@@ -88,7 +88,7 @@ exports.getStores = async (req, res) => {
 exports.getStoreById = async (req, res) => {
   try {
     const { id } = req.params;
-    const store = await StoreService.getStoreById(id, req.user);
+    const store = await StoreService.getStoreById(id, req.user, req.businessId);
 
     res.json({
       success: true,
@@ -113,7 +113,8 @@ exports.updateStore = async (req, res) => {
       req.body,
       req.user._id,
       req.ip,
-      req.headers['user-agent']
+      req.headers['user-agent'],
+      req.businessId
     );
 
     res.json({
@@ -188,11 +189,8 @@ exports.deleteStore = async (req, res) => {
 exports.getStoreStats = async (req, res) => {
   try {
     const { id } = req.params;
-
-    // ✅ FIX: Super Admin bypasses store access validation
-    if (req.user.role !== "SUPER_ADMIN") {
-      await StoreService.validateStoreAccess(id, req.user);
-    }
+    // Enforce fail-closed business boundary check before returning store stats
+    await StoreService.getStoreById(id, req.user, req.businessId);
 
     const stats = await StoreService.getStoreStats(id, req.user);
 
@@ -209,18 +207,18 @@ exports.getStoreStats = async (req, res) => {
 };
 
 /**
- * Get store options for dropdowns
+ * Get store options for dropdowns (strictly scoped to req.businessId)
  */
 exports.getStoreOptions = async (req, res) => {
   try {
-    const options = await StoreService.getStoreOptions(req.user);
+    const options = await StoreService.getStoreOptions(req.user, req.businessId);
 
     res.json({
       success: true,
       data: options
     });
   } catch (error) {
-    res.status(500).json({
+    res.status(error.statusCode || 500).json({
       success: false,
       message: error.message
     });
@@ -228,12 +226,12 @@ exports.getStoreOptions = async (req, res) => {
 };
 
 /**
- * Get store by code
+ * Get store by code (strictly scoped to req.businessId)
  */
 exports.getStoreByCode = async (req, res) => {
   try {
     const { code } = req.params;
-    const store = await StoreService.getStoreByCode(code);
+    const store = await StoreService.getStoreByCode(code, req.businessId);
 
     res.json({
       success: true,

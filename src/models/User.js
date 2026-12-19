@@ -72,6 +72,26 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: true,
     },
+    deletedAt: {
+      type: Date,
+      default: null,
+    },
+    deletionReason: {
+      type: String,
+      default: null,
+    },
+    termsAcceptedAt: {
+      type: Date,
+      default: null,
+    },
+    privacyAcceptedAt: {
+      type: Date,
+      default: null,
+    },
+    legalVersion: {
+      type: String,
+      default: null,
+    },
     onboardingStep: {
       type: String,
       enum: ["registered", "business_created", "store_created", "completed"],

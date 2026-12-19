@@ -333,14 +333,27 @@ class UserService extends BaseService {
   }
 
   /**
-   * Get stores the user can access. Used by GET /users/stores.
+   * Get stores the user can access strictly within the active business. Used by GET /users/stores.
    */
-  async getUserStores(userId) {
-    const user = await User.findById(userId).select('role storeId assignedStores');
+  async getUserStores(userOrId, businessId = null) {
+    const userId = typeof userOrId === 'object' ? userOrId?._id : userOrId;
+    const user = await User.findById(userId).select('role storeId assignedStores businessId currentBusinessId');
     if (!user) throw new AppError('User not found', 404);
 
-    if (user.role === 'SUPER_ADMIN') {
-      return Store.find({ isActive: true }).select('_id name code').sort({ name: 1 });
+    const resolvedBizId =
+      businessId ||
+      (typeof userOrId === 'object' ? userOrId?.businessId : null) ||
+      user.businessId ||
+      user.currentBusinessId;
+
+    if (!resolvedBizId) {
+      throw new AppError('Business context is required to list stores', 403);
+    }
+
+    if (user.role === 'SUPER_ADMIN' || user.role === 'BUSINESS_OWNER') {
+      return Store.find({ businessId: resolvedBizId, isActive: true })
+        .select('_id name code')
+        .sort({ name: 1 });
     }
 
     const storeIds = new Set();
@@ -350,7 +363,7 @@ class UserService extends BaseService {
     }
 
     if (storeIds.size === 0) return [];
-    return Store.find({ _id: { $in: [...storeIds] }, isActive: true })
+    return Store.find({ _id: { $in: [...storeIds] }, businessId: resolvedBizId, isActive: true })
       .select('_id name code')
       .sort({ name: 1 });
   }

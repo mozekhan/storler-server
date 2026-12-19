@@ -57,7 +57,7 @@ exports.createProduct = async (req, res) => {
  */
 exports.getUserStores = async (req, res) => {
   try {
-    const stores = await ProductService.getUserStores(req.user);
+    const stores = await ProductService.getUserStores(req.user, req.businessId);
     res.json({
       success: true,
       data: stores
