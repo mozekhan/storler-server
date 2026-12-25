@@ -262,22 +262,29 @@ exports.login = async (req, res) => {
       deviceId
     );
 
-    // Set currentStoreId & reconcile onboarding state if user already has business + store
-    const user = await User.findById(result.user._id);
-    if (user && !user.currentStoreId && user.storeId) {
-      user.currentStoreId = user.storeId;
-      await user.save();
-    } else if (user && !user.currentStoreId && user.assignedStores && user.assignedStores.length > 0) {
-      user.currentStoreId = user.assignedStores[0];
-      await user.save();
-    }
-    await reconcileOnboardingState(user);
+    // Fetch once, reconcile only if incomplete, and populate in place (avoids 3 sequential User queries)
+    const user = await User.findById(result.user._id).select('-password -refreshToken');
+    if (user) {
+      let dirty = false;
+      if (!user.currentStoreId && user.storeId) {
+        user.currentStoreId = user.storeId;
+        dirty = true;
+      } else if (!user.currentStoreId && user.assignedStores && user.assignedStores.length > 0) {
+        user.currentStoreId = user.assignedStores[0];
+        dirty = true;
+      }
+      if (dirty) await user.save();
 
-    // Populate store info in response
-    const populatedUser = await User.findById(result.user._id)
-      .populate('currentStoreId', 'name code')
-      .populate('storeId', 'name code')
-      .select('-password -refreshToken');
+      if (user.onboardingStep !== 'completed' || !user.currentBusinessId || !user.currentStoreId) {
+        await reconcileOnboardingState(user);
+      }
+
+      await user.populate([
+        { path: 'currentStoreId', select: 'name code' },
+        { path: 'storeId', select: 'name code' },
+      ]);
+    }
+    const populatedUser = user;
 
     // res.cookie('accessToken', result.accessToken, {
     //   httpOnly: true,
