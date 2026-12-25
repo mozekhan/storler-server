@@ -99,6 +99,25 @@ async createProduct(productData, userId, userStoreId, ip, userAgent) {
     );
   }
 
+  const BarcodeService = require("./barcodeService");
+  const barcodeMeta = barcode
+    ? await BarcodeService.validateAndPrepareBarcode({ businessId, rawBarcode: barcode })
+    : await BarcodeService.generateUniqueBarcode(businessId);
+
+  // Auto-assign unique barcodes to any variants that lack one
+  let preparedVariants = undefined;
+  if (Array.isArray(productData.variants) && productData.variants.length > 0) {
+    preparedVariants = [];
+    for (const v of productData.variants) {
+      if (v && !v.barcode) {
+        const vGen = await BarcodeService.generateUniqueBarcode(businessId);
+        preparedVariants.push({ ...v, barcode: vGen.barcode });
+      } else {
+        preparedVariants.push(v);
+      }
+    }
+  }
+
     const product = new Product({
     businessId,                                   // ✅ Phase 3
     sku: sanitizedSku,
@@ -112,7 +131,11 @@ async createProduct(productData, userId, userStoreId, ip, userAgent) {
     taxRate: taxRate || 0,
     storeId: targetStoreId,
     warehouseLocation: warehouseLocation || {},
-    barcode: barcode || sanitizedSku,
+    barcode: barcodeMeta.barcode,
+    barcodeFormat: barcodeMeta.barcodeFormat,
+    barcodeSource: barcodeMeta.barcodeSource,
+    barcodeGeneratedAt: barcodeMeta.barcodeGeneratedAt,
+    ...(preparedVariants ? { variants: preparedVariants } : {}),
     minStockLevel: minStockLevel || 5,
     maxStockLevel: maxStockLevel || 100,
     unitOfMeasure: unitOfMeasure || "each",
@@ -224,6 +247,18 @@ async createProduct(productData, userId, userStoreId, ip, userAgent) {
     );
   }
 
+  try {
+    const RealtimeSyncService = require("./realtimeSyncService");
+    RealtimeSyncService.emitBusinessEvent({
+      event: "product.created",
+      entity: "Product",
+      entityId: product._id,
+      businessId,
+      storeId: targetStoreId,
+      actorId: userId,
+    });
+  } catch (_) {}
+
   return { product, inventory, store };
 }
 
@@ -278,6 +313,8 @@ async createProduct(productData, userId, userStoreId, ip, userAgent) {
         { sku: { $regex: search, $options: "i" } },
         { description: { $regex: search, $options: "i" } },
         { barcode: { $regex: search, $options: "i" } },
+        { "variants.barcode": { $regex: search, $options: "i" } },
+        { "barcodeHistory.code": { $regex: search, $options: "i" } },
       ];
     }
 
@@ -353,7 +390,7 @@ async createProduct(productData, userId, userStoreId, ip, userAgent) {
         ...product,
         stockQuantity: inventory?.quantity ?? 0,
         inventory: inventory || { quantity: 0, reservedQuantity: 0 },
-        pricingMode: pp?.pricingMode || "INHERIT",
+        pricingMode: pp?.pricingMode || "INHERIT_BUSINESS",
         baseUnit: pp?.baseUnit || null,
         sellingUnits: Array.isArray(pp?.sellingUnits)
           ? pp.sellingUnits.filter((u) => u && u.isActive !== false)
@@ -529,7 +566,6 @@ async getProductById(productId, user) {
       "costPrice",
       "taxRate",
       "warehouseLocation",
-      "barcode",
       "minStockLevel",
       "maxStockLevel",
       "unitOfMeasure",
@@ -571,6 +607,62 @@ async getProductById(productId, user) {
     }
 
     await product.save();
+
+    // Reverse sync: keep ProductPricing.standardPrice and optional pricingMode aligned with Product edits
+    try {
+      const ProductPricing = require("../models/ProductPricing");
+      const pricingPatch = {};
+      if (updateData.unitPrice !== undefined) {
+        pricingPatch.standardPrice = Number(product.unitPrice || 0);
+      }
+      if (updateData.pricingMode !== undefined && updateData.pricingMode !== null) {
+        const requestedMode = String(updateData.pricingMode).toUpperCase();
+        if (requestedMode !== "INHERIT_BUSINESS" && requestedMode !== "INHERIT") {
+          const SubscriptionService = require("./subscriptionService");
+          const canCustomPrice = await SubscriptionService.hasFeature(product.businessId, "customPricing");
+          if (canCustomPrice) {
+            pricingPatch.pricingMode = requestedMode;
+          }
+        } else {
+          pricingPatch.pricingMode = "INHERIT_BUSINESS";
+        }
+      }
+      if (Object.keys(pricingPatch).length > 0) {
+        const existingPricing = await ProductPricing.findOne({
+          businessId: product.businessId,
+          productId: product._id,
+          storeId: null,
+        });
+        if (existingPricing) {
+          await ProductPricing.updateMany(
+            { businessId: product.businessId, productId: product._id },
+            { $set: pricingPatch },
+          );
+        } else if (pricingPatch.pricingMode && pricingPatch.pricingMode !== "INHERIT_BUSINESS") {
+          await ProductPricing.create({
+            businessId: product.businessId,
+            productId: product._id,
+            storeId: null,
+            pricingMode: pricingPatch.pricingMode,
+            standardPrice: Number(product.unitPrice || 0),
+          });
+        }
+      }
+    } catch (syncErr) {
+      console.warn("[ProductService.updateProduct] ProductPricing sync warning:", syncErr?.message);
+    }
+
+    try {
+      const RealtimeSyncService = require("./realtimeSyncService");
+      RealtimeSyncService.emitBusinessEvent({
+        event: product.isActive === false ? "product.archived" : "product.updated",
+        entity: "Product",
+        entityId: product._id,
+        businessId: product.businessId,
+        storeId: product.storeId,
+        actorId: userId,
+      });
+    } catch (_) {}
 
     // Update inventory reorder point
     if (updateData.minStockLevel) {
@@ -663,6 +755,50 @@ async getProductById(productId, user) {
     product.isActive = false;
     await product.save();
 
+    // Reverse sync: keep ProductPricing.standardPrice and optional pricingMode aligned with Product edits
+    try {
+      const ProductPricing = require("../models/ProductPricing");
+      const pricingPatch = {};
+      if (updateData.unitPrice !== undefined) {
+        pricingPatch.standardPrice = Number(product.unitPrice || 0);
+      }
+      if (updateData.pricingMode !== undefined && updateData.pricingMode !== null) {
+        const requestedMode = String(updateData.pricingMode).toUpperCase();
+        if (requestedMode !== "INHERIT_BUSINESS" && requestedMode !== "INHERIT") {
+          const SubscriptionService = require("./subscriptionService");
+          const canCustomPrice = await SubscriptionService.hasFeature(product.businessId, "customPricing");
+          if (canCustomPrice) {
+            pricingPatch.pricingMode = requestedMode;
+          }
+        } else {
+          pricingPatch.pricingMode = "INHERIT_BUSINESS";
+        }
+      }
+      if (Object.keys(pricingPatch).length > 0) {
+        const existingPricing = await ProductPricing.findOne({
+          businessId: product.businessId,
+          productId: product._id,
+          storeId: null,
+        });
+        if (existingPricing) {
+          await ProductPricing.updateMany(
+            { businessId: product.businessId, productId: product._id },
+            { $set: pricingPatch },
+          );
+        } else if (pricingPatch.pricingMode && pricingPatch.pricingMode !== "INHERIT_BUSINESS") {
+          await ProductPricing.create({
+            businessId: product.businessId,
+            productId: product._id,
+            storeId: null,
+            pricingMode: pricingPatch.pricingMode,
+            standardPrice: Number(product.unitPrice || 0),
+          });
+        }
+      }
+    } catch (syncErr) {
+      console.warn("[ProductService.updateProduct] ProductPricing sync warning:", syncErr?.message);
+    }
+
     // Log audit
     await this.auditLog(
       userId,
@@ -687,12 +823,19 @@ async getProductById(productId, user) {
   }
 
   /**
-   * Get product categories
+   * Get product categories — strictly tenant-isolated by businessId
    */
   async getProductCategories(user) {
-    const query = {};
-    if (user.role !== "SUPER_ADMIN") {
-      query.storeId = user.storeId;
+    const bizId = user?.businessId || user?.currentBusinessId;
+    const query = bizId ? { businessId: bizId } : {};
+    const effectiveRole = user?.effectiveBusinessRole || user?.role;
+    const isOwner = effectiveRole === "SUPER_ADMIN" || effectiveRole === "BUSINESS_OWNER";
+
+    if (!isOwner) {
+      const scopedStore = user?.activeStoreId || user?.storeId?._id || user?.storeId;
+      if (scopedStore) query.storeId = scopedStore;
+    } else if (user?.activeStoreId) {
+      query.storeId = user.activeStoreId;
     }
 
     const categories = await Product.distinct("category", query);

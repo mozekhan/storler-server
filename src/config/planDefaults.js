@@ -26,6 +26,8 @@ const PLANS = [
       quotationManagement: false,
       quotationPdfExport: false,
       customDocumentTemplates: false,
+      dataExport: false,
+      barcodeConfiguration: false,
     },
     limits: {
       businesses: 1,
@@ -65,6 +67,8 @@ const PLANS = [
       quotationManagement: false,
       quotationPdfExport: false,
       customDocumentTemplates: false,
+      dataExport: false,
+      barcodeConfiguration: false,
     },
     limits: {
       businesses: 1,
@@ -104,6 +108,8 @@ const PLANS = [
       quotationManagement: false,
       quotationPdfExport: false,
       customDocumentTemplates: false,
+      dataExport: true,
+      barcodeConfiguration: true,
     },
     limits: {
       businesses: 1,
@@ -143,6 +149,8 @@ const PLANS = [
       quotationManagement: true,
       quotationPdfExport: true,
       customDocumentTemplates: true,
+      dataExport: true,
+      barcodeConfiguration: true,
     },
     limits: {
       businesses: -1,
@@ -171,6 +179,8 @@ const ENTERPRISE_GUARANTEED_FEATURES = [
   'quotationPdfExport',
   'customDocumentTemplates',
   'aiProductStudio',
+  'dataExport',
+  'barcodeConfiguration',
 ];
 
 const ENTERPRISE_GUARANTEED_UNLIMITED_LIMITS = [
@@ -216,8 +226,10 @@ function mergePlanEntitlements(planCode, snapFeatures = {}, planFeatures = {}, s
       }
     }
   } else if (normCode === 'PRO') {
-    if (planFeatures.aiProductStudio !== false) {
-      features.aiProductStudio = true;
+    for (const key of ['aiProductStudio', 'dataExport', 'barcodeConfiguration', 'customPricing', 'customProductFields', 'advancedReports', 'multiStore']) {
+      if (planFeatures[key] !== false) {
+        features[key] = true;
+      }
     }
   }
 

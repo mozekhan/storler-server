@@ -285,6 +285,56 @@ class NotificationService extends BaseService {
         console.warn('[NotificationService] Socket emit failed:', emitErr?.message);
       }
 
+      // Dispatch mobile push notification (non-blocking, respects user pushEnabled preference)
+      try {
+        const UserNotificationPreference = require('../models/UserNotificationPreference');
+        const ExpoPushAdapter = require('./expoPushAdapter');
+        const pref = await UserNotificationPreference.findOne({
+          userId,
+          $or: [{ businessId: resolvedBusinessId }, { businessId: null }],
+        })
+          .select('channelPreferences.pushEnabled')
+          .lean()
+          .catch(() => null);
+
+        if (pref?.channelPreferences?.pushEnabled !== false) {
+          const upperType = String(type || '').toUpperCase();
+          const channelId =
+            priority === 'URGENT' || upperType.includes('SECURITY')
+              ? 'alerts'
+              : upperType.includes('APPROVAL') || upperType.includes('OVERRIDE')
+              ? 'approvals'
+              : upperType.includes('TRANSACTION') || upperType.includes('SALE') || upperType.includes('STOCK') || upperType.includes('INVENTORY')
+              ? 'sales'
+              : 'default';
+
+          ExpoPushAdapter.sendPushToUsers({
+            userIds: [userId],
+            businessId: resolvedBusinessId,
+            title,
+            body: message,
+            channelId,
+            priority,
+            data: {
+              ...data,
+              notificationId: String(notification._id),
+              type: upperType,
+              entityType: data?.entityType || (data?.transactionId ? 'Transaction' : data?.productId ? 'Product' : undefined),
+              entityId: data?.entityId || data?.transactionId || data?.productId || undefined,
+            },
+          })
+            .then(async (pushRes) => {
+              if (pushRes?.sent > 0) {
+                await Notification.updateOne(
+                  { _id: notification._id },
+                  { $set: { pushSent: true, pushSentAt: new Date() }, $addToSet: { channels: 'PUSH' } },
+                ).catch(() => {});
+              }
+            })
+            .catch(() => {});
+        }
+      } catch (_) {}
+
       return notification;
     } catch (err) {
       console.error('[NotificationService] Failed to create notification:', err?.message);

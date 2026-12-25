@@ -37,6 +37,7 @@ function getNotificationConfig() {
     'http://localhost:5000'
   ).replace(/\/+$/, '');
   const mobileAppScheme = (process.env.MOBILE_APP_SCHEME || 'storler://').trim();
+  const expoAccessToken = (process.env.EXPO_ACCESS_TOKEN || '').trim();
   const unsubscribeSecret = (
     process.env.EMAIL_UNSUBSCRIBE_SECRET ||
     process.env.JWT_SECRET ||

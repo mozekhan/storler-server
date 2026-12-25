@@ -286,3 +286,59 @@ test('Transaction, Warehouse, Payment & Receipt ID-based endpoints reject cross-
     Receipt.findById = origReceiptFindById;
   }
 });
+
+test('TransactionService.processPayment forwards expectedBusinessId to PaymentService.processPayment', async () => {
+  const origTxFindById = Transaction.findById;
+  const origPayProcess = PaymentService.processPayment;
+  const origGenPayQR = TransactionService.generatePaymentQR;
+  const origGenReceipt = ReceiptService.generateReceiptData;
+  const origAuditLog = TransactionService.auditLog;
+  const NotificationService = require('../src/services/notificationService');
+  const origSendNotif = NotificationService.sendTransactionNotification;
+
+  let forwardedBizId = null;
+
+  try {
+    const txA = {
+      _id: TX_A,
+      businessId: BIZ_A,
+      storeId: STORE_A1,
+      status: 'SALES_QR',
+      totalAmount: 30000,
+      items: [],
+      save: async () => {},
+    };
+
+    Transaction.findById = () => makeChainable(txA);
+    PaymentService.processPayment = async (txId, uId, data, ip, ua, expectedBusinessId) => {
+      forwardedBizId = expectedBusinessId;
+      assertSameBusiness(txA, expectedBusinessId, 'Access denied across business boundaries');
+      return { payment: { _id: new mongoose.Types.ObjectId() } };
+    };
+    TransactionService.generatePaymentQR = async () => {};
+    ReceiptService.generateReceiptData = async () => ({ receiptData: {} });
+    TransactionService.auditLog = async () => {};
+    NotificationService.sendTransactionNotification = async () => {};
+
+    const res = await TransactionService.processPayment(
+      TX_A,
+      USER_A,
+      'TRANSFER',
+      30000,
+      {},
+      '127.0.0.1',
+      'test',
+      BIZ_A,
+    );
+
+    assert.equal(String(forwardedBizId), String(BIZ_A));
+    assert.equal(res.transaction.paymentStatus, 'PAID');
+  } finally {
+    Transaction.findById = origTxFindById;
+    PaymentService.processPayment = origPayProcess;
+    TransactionService.generatePaymentQR = origGenPayQR;
+    ReceiptService.generateReceiptData = origGenReceipt;
+    TransactionService.auditLog = origAuditLog;
+    NotificationService.sendTransactionNotification = origSendNotif;
+  }
+});

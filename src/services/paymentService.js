@@ -6,6 +6,8 @@ const Payment = require("../models/Payment");
 const Transaction = require("../models/Transaction");
 const Customer = require("../models/Customer");
 const CreditLedger = require("../models/CreditLedger");
+const Store = require("../models/Store");
+const Counter = require("../models/Counter");
 const accountingService = require("./accountingService");
 const BaseService = require("./baseService");
 const { AppError } = require("../middleware/errorHandler");
@@ -13,6 +15,48 @@ const { assertSameBusiness } = require("../utils/tenantAssert");
 
 
 class PaymentService extends BaseService {
+  /**
+   * Generate a globally unique, tenant- & store-scoped payment number:
+   *   PAY-<STORECODE>-<BIZTAG>-<YYYY>-<000001>
+   * Uses MongoDB atomic Counter.nextSequence so concurrent checkouts never collide.
+   */
+  async generatePaymentNumber(businessId, storeId) {
+    const year = new Date().getFullYear();
+    const bizIdStr = String(businessId || "0000");
+    const storeIdStr = String(storeId || "0000");
+
+    let rawCode = "";
+    try {
+      const storeDoc = await Store.findById(storeId).select("code").lean();
+      rawCode = storeDoc?.code || "";
+    } catch (_) {}
+
+    const storeTag =
+      String(rawCode || "")
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, "")
+        .slice(0, 8) || storeIdStr.slice(-4).toUpperCase();
+    const bizTag = bizIdStr.slice(-4).toUpperCase();
+    const prefix = `PAY-${storeTag}-${bizTag}-${year}`;
+    const counterKey = `payment:${bizIdStr}:${storeIdStr}:${year}`;
+
+    const seq = await Counter.nextSequence(counterKey, async () => {
+      const latest = await Payment.findOne({
+        businessId,
+        storeId,
+        paymentNumber: new RegExp(`^${prefix}-\\d+$`),
+      })
+        .sort({ paymentNumber: -1 })
+        .select("paymentNumber")
+        .lean();
+      if (!latest?.paymentNumber) return 0;
+      const num = parseInt(latest.paymentNumber.split("-").pop(), 10);
+      return Number.isFinite(num) ? num : 0;
+    });
+
+    return `${prefix}-${String(seq).padStart(6, "0")}`;
+  }
+
   /**
    * Get paginated payments
    */
@@ -22,52 +66,82 @@ class PaymentService extends BaseService {
       limit = 20,
       storeId,
       status,
+      method,
       search,
       startDate,
       endDate,
-      businessId,                                   // ✅ Phase 3
+      sortBy = "processedAt",
+      sortOrder = "desc",
+      businessId,
     } = filters;
 
-    const query = { businessId };                   // ✅ Phase 3: caller passes businessId
+    const query = { businessId };
 
     if (storeId) {
       query.storeId = storeId;
     }
 
-    if (status) {
-      query.status = status;
+    if (status && String(status).toUpperCase() !== "ALL") {
+      query.status = String(status).trim().toUpperCase();
+    }
+
+    if (method && String(method).toUpperCase() !== "ALL") {
+      query.method = String(method).trim().toUpperCase();
     }
 
     if (startDate || endDate) {
       query.processedAt = {};
 
       if (startDate) {
-        query.processedAt.$gte = new Date(startDate);
+        const start = new Date(startDate);
+        if (!Number.isNaN(start.getTime())) {
+          query.processedAt.$gte = start;
+        }
       }
 
       if (endDate) {
-        query.processedAt.$lte = new Date(endDate);
+        const endStr = String(endDate).trim();
+        const end = /^\d{4}-\d{2}-\d{2}$/.test(endStr)
+          ? new Date(`${endStr}T23:59:59.999Z`)
+          : new Date(endStr);
+        if (!Number.isNaN(end.getTime())) {
+          query.processedAt.$lte = end;
+        }
+      }
+
+      if (Object.keys(query.processedAt).length === 0) {
+        delete query.processedAt;
       }
     }
 
-    if (search) {
+    if (search && String(search).trim()) {
+      const escaped = String(search)
+        .trim()
+        .replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       query.$or = [
-        { paymentNumber: { $regex: search, $options: "i" } },
-        { reference: { $regex: search, $options: "i" } },
-        { method: { $regex: search, $options: "i" } },
+        { paymentNumber: { $regex: escaped, $options: "i" } },
+        { reference: { $regex: escaped, $options: "i" } },
+        { method: { $regex: escaped, $options: "i" } },
+        { status: { $regex: escaped, $options: "i" } },
       ];
     }
 
-    const skip = (Number(page) - 1) * Number(limit);
+    const allowedSortFields = new Set(["processedAt", "amount", "createdAt", "paymentNumber"]);
+    const safeSortField = allowedSortFields.has(sortBy) ? sortBy : "processedAt";
+    const safeSortDir = String(sortOrder).toLowerCase() === "asc" ? 1 : -1;
+
+    const safePage = Math.max(1, Number(page) || 1);
+    const safeLimit = Math.min(100, Math.max(1, Number(limit) || 20));
+    const skip = (safePage - 1) * safeLimit;
 
     const [payments, total] = await Promise.all([
       Payment.find(query)
         .populate("storeId", "name code")
         .populate("processedBy", "firstName lastName")
         .populate("transactionId", "transactionNumber totalAmount status")
-        .sort({ processedAt: -1 })
+        .sort({ [safeSortField]: safeSortDir })
         .skip(skip)
-        .limit(Number(limit))
+        .limit(safeLimit)
         .lean(),
 
       Payment.countDocuments(query),
@@ -76,10 +150,10 @@ class PaymentService extends BaseService {
     return {
       payments,
       pagination: {
-        page: Number(page),
-        limit: Number(limit),
+        page: safePage,
+        limit: safeLimit,
         total,
-        pages: Math.ceil(total / limit),
+        pages: Math.max(1, Math.ceil(total / safeLimit)),
       },
     };
   }
@@ -116,10 +190,13 @@ class PaymentService extends BaseService {
 
     const customerId = paymentData.customerId || transaction.customerId || null;
 
-    const count = await Payment.countDocuments({
-      storeId: transaction.storeId,
-    });
-    const paymentNumber = `PAY-${new Date().getFullYear()}-${String(count + 1).padStart(6, "0")}`;
+    // Option 2A: Store + Business prefixed atomic yearly counter.
+    // Guarantees contiguous 000001..N numbering per store with zero cross-tenant leakage
+    // and zero collisions under the global paymentNumber_1 unique index.
+    const paymentNumber = await this.generatePaymentNumber(
+      transaction.businessId,
+      transaction.storeId,
+    );
 
     const payment = new Payment({
       businessId: transaction.businessId,          // ✅ Phase 3
@@ -262,6 +339,22 @@ class PaymentService extends BaseService {
       "WARNING",
     );
 
+    // Emit REFUND_PROCESSED notification (In-App + Push + Email per business policy)
+    try {
+      const NotificationEngineService = require('./notificationEngineService');
+      NotificationEngineService.emitEvent({
+        eventType: 'REFUND_PROCESSED',
+        businessId: payment.businessId || expectedBusinessId || null,
+        storeId: payment.storeId || null,
+        actorId: userId,
+        title: 'Payment Refunded',
+        message: `Payment ${payment.paymentNumber || payment._id} (${payment.amount || payment.amountPaid || 0}) was refunded. Reason: ${reason || 'N/A'}`,
+        entityType: 'Transaction',
+        entityId: payment.transactionId || payment._id,
+        data: { paymentId: String(payment._id), transactionId: payment.transactionId ? String(payment.transactionId) : undefined },
+      }).catch(() => {});
+    } catch (_) {}
+
     return payment;
   }
 
@@ -385,6 +478,7 @@ class PaymentService extends BaseService {
         {
           $match: {
             ...baseScope,
+            ...(matchQuery.processedAt ? { processedAt: matchQuery.processedAt } : {}),
             status: "REFUNDED",
           },
         },

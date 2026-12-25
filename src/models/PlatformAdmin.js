@@ -36,6 +36,11 @@ const platformAdminSchema = new mongoose.Schema(
         'platform:settings',    // system config (super admin)
         'support:manage',       // business support operations
         'notifications:manage', // platform announcements
+        'notification:send_campaign',
+        'notification:manage_templates',
+        'notification:manage_platform_alerts',
+        'notification:view_delivery_logs',
+        'notification:manage_platform_communication',
       ],
       default: ['platform:stats'],
     },
@@ -51,6 +56,18 @@ const platformAdminSchema = new mongoose.Schema(
     // Auth
     lastLogin: Date,
     refreshToken: String,
+    refreshTokens: {
+      type: [
+        {
+          tokenHash: { type: String, required: true },
+          deviceId: { type: String, default: '' },
+          createdAt: { type: Date, default: Date.now },
+          expiresAt: { type: Date },
+        },
+      ],
+      default: [],
+      select: false,
+    },
 
     twoFactorEnabled: { type: Boolean, default: false },
     twoFactorSecret: String,

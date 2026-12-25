@@ -172,20 +172,51 @@ exports.deleteProduct = async (req, res) => {
 };
 
 /**
- * Get product categories
+ * Get product categories (merged business categories + legacy product categories + defaults)
  */
 exports.getProductCategories = async (req, res) => {
   try {
-    const categories = await ProductService.getProductCategories(req.user);
+    const CategoryService = require('../services/categoryService');
+    const businessId = req.businessId || req.user?.currentBusinessId || req.user?.businessId;
+    const { categories, names } = await CategoryService.listCategories(businessId);
 
     res.json({
       success: true,
-      data: categories
+      data: names,
+      categories,
     });
   } catch (error) {
     res.status(500).json({
       success: false,
       message: error.message
+    });
+  }
+};
+
+/**
+ * Create a new business-scoped product category (with case/whitespace duplicate prevention)
+ */
+exports.createProductCategory = async (req, res) => {
+  try {
+    const CategoryService = require('../services/categoryService');
+    const businessId = req.businessId || req.user?.currentBusinessId || req.user?.businessId;
+    const category = await CategoryService.createCategory(
+      businessId,
+      req.body?.name,
+      req.user?._id,
+    );
+
+    res.status(201).json({
+      success: true,
+      data: category,
+      message: `Category "${category.name}" created`,
+    });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({
+      success: false,
+      code: error.code || undefined,
+      existingCategory: error.existingCategory || undefined,
+      message: error.message,
     });
   }
 };

@@ -75,6 +75,7 @@ const businessNotificationSettingsSchema = new mongoose.Schema(
     channels: {
       emailEnabled: { type: Boolean, default: true },
       inAppEnabled: { type: Boolean, default: true },
+      pushEnabled: { type: Boolean, default: true },
     },
     updatedBy: {
       type: mongoose.Schema.Types.ObjectId,

@@ -155,6 +155,7 @@ const READ_ONLY_EXEMPT_PREFIXES = [
   '/api/subscriptions',
   '/api/auth',
   '/api/notifications',
+  '/api/support',
   '/api/users/switch-store',
   '/api/users/switch-business',
 ];

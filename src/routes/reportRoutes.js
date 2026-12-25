@@ -19,7 +19,7 @@ router.use(storeContext);
 // Sales Report - with PDF export and advanced filters
 router.get(
   "/sales",
-  rbacMiddleware(["report:generate"]),
+  rbacMiddleware(["report:sales:read"]),
   // rateLimiters.reports,
   reportController.salesReport
 );
@@ -27,7 +27,7 @@ router.get(
 // Sales Report Download (PDF)
 router.get(
   "/sales/download",
-  rbacMiddleware(["report:generate"]),
+  rbacMiddleware(["report:sales:read"]),
   // rateLimiters.reports,
   reportController.downloadSalesReport
 );
@@ -35,7 +35,7 @@ router.get(
 // Inventory Report - with PDF export
 router.get(
   "/inventory",
-  rbacMiddleware(["report:generate"]),
+  rbacMiddleware(["report:inventory:read"]),
   // rateLimiters.reports,
   reportController.inventoryReport
 );
@@ -43,7 +43,7 @@ router.get(
 // Inventory Report Download (PDF)
 router.get(
   "/inventory/download",
-  rbacMiddleware(["report:generate"]),
+  rbacMiddleware(["report:inventory:read"]),
   // rateLimiters.reports,
   reportController.downloadInventoryReport
 );
@@ -51,7 +51,7 @@ router.get(
 // Financial Report - with PDF export
 router.get(
   "/financial",
-  rbacMiddleware(["report:generate"]),
+  rbacMiddleware(["report:financial:read"]),
   // rateLimiters.reports,
   reportController.financialReport
 );
@@ -59,7 +59,7 @@ router.get(
 // Financial Report Download (PDF)
 router.get(
   "/financial/download",
-  rbacMiddleware(["report:generate"]),
+  rbacMiddleware(["report:financial:read"]),
   // rateLimiters.reports,
   reportController.downloadFinancialReport
 );
@@ -67,7 +67,7 @@ router.get(
 // Audit Report - with PDF export
 router.get(
   "/audit",
-  rbacMiddleware(["report:generate", "audit:read"]),
+  rbacMiddleware(["report:audit:read", "audit:read"]),
   // rateLimiters.reports,
   requireFeature("advancedReports"),
   reportController.auditReport
@@ -76,7 +76,7 @@ router.get(
 // Audit Report Download (PDF)
 router.get(
   "/audit/download",
-  rbacMiddleware(["report:generate", "audit:read"]),
+  rbacMiddleware(["report:audit:read", "audit:read"]),
   // rateLimiters.reports,
   requireFeature("advancedReports"),
   reportController.downloadAuditReport
@@ -85,7 +85,7 @@ router.get(
 // User Performance Report
 router.get(
   "/user-performance",
-  rbacMiddleware(["report:generate"]),
+  rbacMiddleware(["report:employee:read"]),
   // rateLimiters.reports,
   requireFeature("advancedReports"),
   reportController.userPerformanceReport
@@ -94,7 +94,7 @@ router.get(
 // User Performance Report Download (PDF)
 router.get(
   "/user-performance/download",
-  rbacMiddleware(["report:generate"]),
+  rbacMiddleware(["report:employee:read"]),
   // rateLimiters.reports,
   requireFeature("advancedReports"),
   reportController.downloadUserPerformanceReport
@@ -103,7 +103,7 @@ router.get(
 // Product Performance Report
 router.get(
   "/product-performance",
-  rbacMiddleware(["report:generate"]),
+  rbacMiddleware(["report:product:read", "report:sales:read"]),
   // rateLimiters.reports,
   requireFeature("advancedReports"),
   reportController.productPerformanceReport
@@ -112,7 +112,7 @@ router.get(
 // Product Performance Report Download (PDF)
 router.get(
   "/product-performance/download",
-  rbacMiddleware(["report:generate"]),
+  rbacMiddleware(["report:product:read", "report:sales:read"]),
   // rateLimiters.reports,
   requireFeature("advancedReports"),
   reportController.downloadProductPerformanceReport
@@ -121,7 +121,7 @@ router.get(
 // Store Comparison Report
 router.get(
   "/store-comparison",
-  rbacMiddleware(["report:generate"]),
+  rbacMiddleware(["report:store:read"]),
   requireFeature("advancedReports"),
   reportController.storeComparisonReport
 );
@@ -129,7 +129,7 @@ router.get(
 // Store Comparison Report Download (PDF)
 router.get(
   "/store-comparison/download",
-  rbacMiddleware(["report:generate"]),
+  rbacMiddleware(["report:store:read"]),
   // rateLimiters.reports,
   requireFeature("advancedReports"),
   reportController.downloadStoreComparisonReport

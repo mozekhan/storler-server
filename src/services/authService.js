@@ -10,15 +10,22 @@ const BusinessMembership = require('../models/BusinessMembership');
 const { AppError } = require('../middleware/errorHandler');
 const crypto = require('crypto');
 
+function hashRefreshToken(token) {
+  return crypto.createHash('sha256').update(String(token || '')).digest('hex');
+}
+
+const MAX_ACTIVE_REFRESH_TOKENS = 10;
+const REFRESH_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
 class AuthService extends BaseService {
   /**
-   * Login user - ENHANCED with store context
+   * Login user - ENHANCED with store context, multi-device refresh tokens & failed-attempt audit
    */
-  async login(email, password, ip, userAgent) {
-    const user = await User.findOne({ email })
+  async login(email, password, ip, userAgent, deviceId = '') {
+    const user = await User.findOne({ email: String(email || '').toLowerCase().trim() })
       .populate('storeId')
       .populate('currentStoreId')
-      .select('+password +refreshToken');
+      .select('+password +refreshToken +refreshTokens');
 
     if (!user) {
       throw new AppError('Invalid credentials', 401);
@@ -26,6 +33,16 @@ class AuthService extends BaseService {
 
     const isValidPassword = await user.comparePassword(password);
     if (!isValidPassword) {
+      // Log failed login attempt so LoginSecurityService can detect credential-stuffing spikes
+      await this.auditLog(
+        user._id,
+        user.role,
+        'LOGIN',
+        'User',
+        user._id,
+        user.currentStoreId || user.storeId,
+        { metadata: { ipAddress: ip, userAgent, success: false } },
+      ).catch(() => {});
       throw new AppError('Invalid credentials', 401);
     }
 
@@ -42,9 +59,26 @@ class AuthService extends BaseService {
 
     const accessToken = JWTService.generateAccessToken(user._id);
     const refreshToken = JWTService.generateRefreshToken(user._id);
-    
+    const previousLastLogin = user.lastLogin || null;
+
+    const now = new Date();
+    const existingTokens = Array.isArray(user.refreshTokens)
+      ? user.refreshTokens.filter((t) => !t.expiresAt || new Date(t.expiresAt) > now)
+      : [];
+    // Replace any prior session entry for the same deviceId to keep list tidy
+    const filteredTokens = deviceId
+      ? existingTokens.filter((t) => t.deviceId !== deviceId)
+      : existingTokens;
+    filteredTokens.push({
+      tokenHash: hashRefreshToken(refreshToken),
+      deviceId: deviceId || '',
+      createdAt: now,
+      expiresAt: new Date(now.getTime() + REFRESH_TOKEN_TTL_MS),
+    });
+
+    user.refreshTokens = filteredTokens.slice(-MAX_ACTIVE_REFRESH_TOKENS);
     user.refreshToken = refreshToken;
-    user.lastLogin = new Date();
+    user.lastLogin = now;
     await user.save();
 
     // Unified audit log
@@ -55,12 +89,13 @@ class AuthService extends BaseService {
       'User',
       user._id,
       user.currentStoreId || user.storeId,
-      { metadata: { ipAddress: ip, userAgent } }
+      { metadata: { ipAddress: ip, userAgent, success: true } }
     );
 
     const userResponse = user.toObject();
     delete userResponse.password;
     delete userResponse.refreshToken;
+    delete userResponse.refreshTokens;
 
     // ✅ Phase 3: attach the user's first active business context
     const membership = await BusinessMembership.findOne({
@@ -74,6 +109,7 @@ class AuthService extends BaseService {
       user: userResponse,
       accessToken,
       refreshToken,
+      previousLastLogin,
       activeBusiness: membership
         ? {
             _id: membership.businessId._id,
@@ -86,9 +122,9 @@ class AuthService extends BaseService {
   }
 
   /**
-   * Refresh access token
+   * Refresh access token (multi-device safe with backward-compatible legacy check)
    */
-  async refreshToken(refreshToken, ip, userAgent) {
+  async refreshToken(refreshToken, ip, userAgent, deviceId = '') {
     if (!refreshToken) {
       throw new AppError('Refresh token required', 401);
     }
@@ -96,9 +132,22 @@ class AuthService extends BaseService {
     const decoded = JWTService.verifyRefreshToken(refreshToken);
     const user = await User.findById(decoded.userId)
       .populate('storeId')
-      .populate('currentStoreId');
+      .populate('currentStoreId')
+      .select('+refreshToken +refreshTokens');
 
-    if (!user || user.refreshToken !== refreshToken) {
+    if (!user) {
+      throw new AppError('Invalid refresh token', 401);
+    }
+
+    const tokenHash = hashRefreshToken(refreshToken);
+    const now = new Date();
+    const activeTokens = Array.isArray(user.refreshTokens)
+      ? user.refreshTokens.filter((t) => !t.expiresAt || new Date(t.expiresAt) > now)
+      : [];
+    const matchedIdx = activeTokens.findIndex((t) => t.tokenHash === tokenHash);
+    const matchesLegacy = user.refreshToken && user.refreshToken === refreshToken;
+
+    if (matchedIdx === -1 && !matchesLegacy) {
       throw new AppError('Invalid refresh token', 401);
     }
 
@@ -109,6 +158,17 @@ class AuthService extends BaseService {
     const newAccessToken = JWTService.generateAccessToken(user._id);
     const newRefreshToken = JWTService.generateRefreshToken(user._id);
 
+    if (matchedIdx !== -1) {
+      activeTokens.splice(matchedIdx, 1);
+    }
+    activeTokens.push({
+      tokenHash: hashRefreshToken(newRefreshToken),
+      deviceId: deviceId || '',
+      createdAt: now,
+      expiresAt: new Date(now.getTime() + REFRESH_TOKEN_TTL_MS),
+    });
+
+    user.refreshTokens = activeTokens.slice(-MAX_ACTIVE_REFRESH_TOKENS);
     user.refreshToken = newRefreshToken;
     await user.save();
 
@@ -135,13 +195,25 @@ class AuthService extends BaseService {
   }
 
   /**
-   * Logout user
+   * Logout user (revokes only this device's refresh token)
    */
   async logout(userId, refreshToken, ip, userAgent) {
-    const user = await User.findById(userId);
-    if (user && user.refreshToken === refreshToken) {
-      user.refreshToken = null;
-      await user.save();
+    const user = await User.findById(userId).select('+refreshToken +refreshTokens');
+    if (user) {
+      let dirty = false;
+      if (refreshToken && Array.isArray(user.refreshTokens)) {
+        const targetHash = hashRefreshToken(refreshToken);
+        const nextTokens = user.refreshTokens.filter((t) => t.tokenHash !== targetHash);
+        if (nextTokens.length !== user.refreshTokens.length) {
+          user.refreshTokens = nextTokens;
+          dirty = true;
+        }
+      }
+      if (!refreshToken || user.refreshToken === refreshToken) {
+        user.refreshToken = null;
+        dirty = true;
+      }
+      if (dirty) await user.save();
     }
 
     await this.auditLog(

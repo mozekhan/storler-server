@@ -126,8 +126,9 @@ exports.shareQuotation = async (req, res) => {
     if (recipientEmail) {
       const emailService = require('../services/emailService');
       const frontendBase = process.env.ENTERPRISE_WEB_URL || process.env.PUBLIC_WEB_URL || '';
-      const shareUrl = doc?.publicShareToken && frontendBase
-        ? `${frontendBase.replace(/\/$/, '')}/q/${doc.publicShareToken}`
+      const token = doc?.shareToken || doc?.publicShareToken;
+      const shareUrl = token && frontendBase
+        ? `${frontendBase.replace(/\/$/, '')}/q/${token}`
         : '';
       emailService
         .sendQuotationNotificationEmail({

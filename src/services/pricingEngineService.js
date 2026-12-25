@@ -298,13 +298,16 @@ function evaluateCartPure({
     );
 
     // 2. Resolve Price List Entry (store-specific > business-wide; variant+unit > variant+BASE > unit > BASE)
-    const effectivePricingMode =
-      profile?.pricingMode && profile.pricingMode !== 'INHERIT'
-        ? profile.pricingMode
-        : settings.defaultPricingMethod || 'FIXED';
-    const isStrictFixedProduct = profile?.pricingMode === 'FIXED';
+    const rawProductMode = profile?.pricingMode;
+    const isInheritingBusiness = !rawProductMode || rawProductMode === 'INHERIT' || rawProductMode === 'INHERIT_BUSINESS';
+    const effectivePricingMode = isInheritingBusiness
+      ? settings.defaultPricingMethod || 'FIXED'
+      : rawProductMode;
+    const isStrictFixedProduct = effectivePricingMode === 'FIXED';
 
-    const allowMultiList = !isStrictFixedProduct && isMethodEnabled(settings, 'MULTI_LIST');
+    const allowMultiList =
+      !isStrictFixedProduct &&
+      (effectivePricingMode === 'MULTI_LIST' || isMethodEnabled(settings, 'MULTI_LIST'));
     const linePriceListId = allowMultiList
       ? (rawItem.priceListId && priceListMap.has(toIdStr(rawItem.priceListId)) ? toIdStr(rawItem.priceListId) : null) ||
         cartResolvedPriceListId
@@ -716,13 +719,18 @@ function evaluateCartPure({
     }
 
     // 6. Validate Negotiation Mode, Role Limits, Min Selling Price, Min Margin, Below Cost
-    const negMethodEnabled = isMethodEnabled(settings, 'NEGOTIABLE');
+    const negMethodEnabled =
+      effectivePricingMode === 'NEGOTIABLE' || isMethodEnabled(settings, 'NEGOTIABLE');
     const effectiveNegMode =
       profile?.negotiationModeOverride && profile.negotiationModeOverride !== 'INHERIT'
         ? profile.negotiationModeOverride
-        : !negMethodEnabled || isStrictFixedProduct
+        : isStrictFixedProduct || !negMethodEnabled
         ? 'DISABLED'
-        : settings.negotiation?.mode || 'CONTROLLED';
+        : settings.negotiation?.mode && settings.negotiation.mode !== 'DISABLED'
+        ? settings.negotiation.mode
+        : effectivePricingMode === 'NEGOTIABLE'
+        ? 'CONTROLLED'
+        : 'DISABLED';
 
     const effectiveMinPrice =
       unitMinPrice ??

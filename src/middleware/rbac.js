@@ -20,11 +20,6 @@ const canAssignRole = (callerRole, targetRole) => {
     return Object.values(Roles).includes(targetRole);
   }
 
-  const managerRoles = [Roles.SALES_MANAGER, Roles.FINANCE_MANAGER, Roles.WAREHOUSE_MANAGER];
-  if (managerRoles.includes(callerRole)) {
-    return [Roles.SALES_ATTENDANT, Roles.FINANCE_CASHIER, Roles.WAREHOUSE_STAFF].includes(targetRole);
-  }
-
   return false;
 };
 
@@ -44,12 +39,14 @@ const rbacMiddleware = (...args) => {
       });
     }
 
-    // Verified business owners (scoped strictly to req.businessMembership) hold full business permissions
-    const isVerifiedOwner =
-      req.businessMembership?.role === 'OWNER' ||
-      (isBusinessOwnerRole(user.role) && Boolean(req.businessMembership));
+    // Verified business owners (scoped strictly to req.businessMembership when present)
+    // hold full business permissions. Never escalate via global user.role inside a
+    // business where the user has a non-OWNER membership.
+    const isVerifiedOwner = req.businessMembership
+      ? req.businessMembership.role === 'OWNER'
+      : isBusinessOwnerRole(user.role);
 
-    if (isVerifiedOwner || isBusinessOwnerRole(user.role)) {
+    if (isVerifiedOwner) {
       return next();
     }
 

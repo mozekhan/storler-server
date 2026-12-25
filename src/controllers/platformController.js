@@ -250,8 +250,11 @@ exports.deleteUser = async (req, res, next) => {
 
     await BusinessMembership.deleteMany({ userId: user._id }).catch(() => {});
     try {
-      const PushToken = require('../models/PushToken');
-      await PushToken.updateMany({ userId: user._id }, { $set: { isActive: false } });
+      const DevicePushToken = require('../models/DevicePushToken');
+      await DevicePushToken.updateMany(
+        { userId: user._id },
+        { $set: { isActive: false, deactivatedAt: new Date() } },
+      );
     } catch {}
 
     await AuditLog.create({

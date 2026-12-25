@@ -187,11 +187,20 @@ exports.acknowledgeNotification = async (req, res, next) => {
 exports.listBusinessDeliveries = async (req, res, next) => {
   try {
     const { page = 1, limit = 25, status } = req.query;
-    const query = { businessId: req.businessId };
+    // Never expose private staff support ticket emails or raw retry payloads in business logs
+    const query = {
+      businessId: req.businessId,
+      templateKey: { $ne: 'support_response' },
+    };
     if (status) query.status = status;
     const skip = (Math.max(1, Number(page)) - 1) * Number(limit);
     const [deliveries, total] = await Promise.all([
-      EmailDelivery.find(query).sort({ createdAt: -1 }).skip(skip).limit(Number(limit)).lean(),
+      EmailDelivery.find(query)
+        .select('-retryPayload')
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(Number(limit))
+        .lean(),
       EmailDelivery.countDocuments(query),
     ]);
     res.json({

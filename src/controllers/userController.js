@@ -180,8 +180,38 @@ const { isBusinessOwnerRole } = require('../config/roles');
 
 // controllers/userController.js - createUser method
 
+// Per-business serialization queue to prevent concurrent staff-creation race conditions
+const staffCreateLocks = new Map();
+function withStaffCreateLock(businessId, task) {
+  const key = String(businessId || 'global');
+  const prev = staffCreateLocks.get(key) || Promise.resolve();
+  const next = prev.catch(() => {}).then(task);
+  staffCreateLocks.set(key, next);
+  next.finally(() => {
+    if (staffCreateLocks.get(key) === next) staffCreateLocks.delete(key);
+  });
+  return next;
+}
+
 exports.createUser = async (req, res) => {
+  return withStaffCreateLock(req.businessId, async () => {
   try {
+    // Re-verify staff limit inside the per-business lock to prevent parallel requests exceeding Basic's 3-staff cap
+    if (req.businessId) {
+      const SubscriptionService = require('../services/subscriptionService');
+      try {
+        await SubscriptionService.checkLimit(req.businessId, 'staff');
+      } catch (limitErr) {
+        return res.status(limitErr.statusCode || 403).json({
+          success: false,
+          code: limitErr.errorCode || 'LIMIT_EXCEEDED',
+          category: 'SUBSCRIPTION',
+          message: limitErr.message,
+          details: limitErr.details || {},
+        });
+      }
+    }
+
     const {
       firstName,
       lastName,
@@ -250,16 +280,18 @@ exports.createUser = async (req, res) => {
       }
     }
 
-    // Check permission to create this role
-    if (!isBusinessOwnerRole(req.user.role) && req.businessMembership?.role !== 'OWNER') {
+    // Check permission to create this role (only BUSINESS_OWNER and Store ADMIN hold user:create)
+    const callerRole = req.user.effectiveBusinessRole || req.user.role;
+    const isVerifiedOwner = req.businessMembership
+      ? req.businessMembership.role === 'OWNER'
+      : isBusinessOwnerRole(callerRole);
+
+    if (!isVerifiedOwner) {
       const roleHierarchy = {
         'ADMIN': ['SALES_MANAGER', 'SALES_ATTENDANT', 'FINANCE_MANAGER', 'FINANCE_CASHIER', 'WAREHOUSE_MANAGER', 'WAREHOUSE_STAFF'],
-        'SALES_MANAGER': ['SALES_ATTENDANT'],
-        'FINANCE_MANAGER': ['FINANCE_CASHIER'],
-        'WAREHOUSE_MANAGER': ['WAREHOUSE_STAFF']
       };
-      
-      const allowedRoles = roleHierarchy[req.user.role] || [];
+
+      const allowedRoles = roleHierarchy[callerRole] || [];
       if (!allowedRoles.includes(role)) {
         return res.status(403).json({
           success: false,
@@ -364,12 +396,25 @@ exports.createUser = async (req, res) => {
       data: userResponse,
       message: `User created successfully${role === 'SUPER_ADMIN' ? ' with access to all stores' : ` and assigned to store`}`
     });
+
+    try {
+      const RealtimeSyncService = require('../services/realtimeSyncService');
+      RealtimeSyncService.emitBusinessEvent({
+        event: 'staff.created',
+        entity: 'Staff',
+        entityId: userResponse._id,
+        businessId: req.businessId,
+        storeId: assignedStoreId,
+        actorId: req.user._id,
+      });
+    } catch (_) {}
   } catch (error) {
     res.status(error.statusCode || 500).json({
       success: false,
       message: error.message
     });
   }
+  });
 };
 
 /**
@@ -386,18 +431,32 @@ exports.getUsers = async (req, res) => {
       search
     } = req.query;
 
+    const BusinessMembership = require('../models/BusinessMembership');
     const query = {};
 
-    if (req.user.role !== 'SUPER_ADMIN') {
-      // Non-super admin can only see users in their store
-      query.storeId = req.activeStoreId;
-      // req.user.storeId;
-      
-      if (req.user.role !== 'ADMIN') {
+    // Strict tenant isolation: only return users who belong to the active business
+    if (req.businessId) {
+      const memberUserIds = await BusinessMembership.find({
+        businessId: req.businessId,
+      }).distinct('userId');
+      query._id = { $in: memberUserIds };
+    }
+
+    const effectiveRole = req.user.effectiveBusinessRole || req.user.role;
+    const isOwner =
+      req.businessMembership?.role === 'OWNER' ||
+      ['SUPER_ADMIN', 'BUSINESS_OWNER'].includes(effectiveRole);
+
+    if (!isOwner) {
+      // Non-owner can only see users in their active store
+      if (req.activeStoreId) {
+        query.storeId = req.activeStoreId;
+      }
+      if (effectiveRole !== 'ADMIN' && req.businessMembership?.role !== 'ADMIN') {
         query.role = { $ne: 'ADMIN' };
       }
-    } else if (storeId) {
-      // Super admin can filter by store
+    } else if (storeId && String(storeId).toLowerCase() !== 'all') {
+      // Business Owner can filter by store
       query.storeId = storeId;
     }
 
@@ -405,10 +464,11 @@ exports.getUsers = async (req, res) => {
     if (isActive !== undefined) query.isActive = isActive === 'true';
 
     if (search) {
+      const escaped = String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       query.$or = [
-        { firstName: { $regex: search, $options: 'i' } },
-        { lastName: { $regex: search, $options: 'i' } },
-        { email: { $regex: search, $options: 'i' } }
+        { firstName: { $regex: escaped, $options: 'i' } },
+        { lastName: { $regex: escaped, $options: 'i' } },
+        { email: { $regex: escaped, $options: 'i' } }
       ];
     }
 
@@ -446,11 +506,26 @@ exports.getUsers = async (req, res) => {
 };
 
 /**
- * Get user by ID - STORE SPECIFIC
+ * Get user by ID - TENANT & STORE SPECIFIC
  */
 exports.getUserById = async (req, res) => {
   try {
     const { id } = req.params;
+
+    // Strict tenant isolation: verify target user belongs to the active business
+    if (req.businessId) {
+      const BusinessMembership = require('../models/BusinessMembership');
+      const targetMembership = await BusinessMembership.findOne({
+        businessId: req.businessId,
+        userId: id,
+      }).lean();
+      if (!targetMembership) {
+        return res.status(404).json({
+          success: false,
+          message: 'User not found'
+        });
+      }
+    }
 
     const user = await User.findById(id)
       .populate('storeId', 'name code')
@@ -465,16 +540,20 @@ exports.getUserById = async (req, res) => {
       });
     }
 
-    // Check access
-    if (req.user.role !== 'SUPER_ADMIN') {
-      if (user.storeId && user.storeId._id.toString() !== req.activeStoreId.toString()) {
-      // req.user.storeId.toString()) {
+    const effectiveRole = req.user.effectiveBusinessRole || req.user.role;
+    const isOwner =
+      req.businessMembership?.role === 'OWNER' ||
+      ['SUPER_ADMIN', 'BUSINESS_OWNER'].includes(effectiveRole);
+
+    // Check store access for non-owners
+    if (!isOwner) {
+      if (user.storeId && req.activeStoreId && user.storeId._id.toString() !== req.activeStoreId.toString()) {
         return res.status(403).json({
           success: false,
           message: 'Access denied'
         });
       }
-      if (user.role === 'ADMIN' && req.user.role !== 'ADMIN') {
+      if (user.role === 'ADMIN' && effectiveRole !== 'ADMIN' && req.businessMembership?.role !== 'ADMIN') {
         return res.status(403).json({
           success: false,
           message: 'Access denied'
@@ -939,6 +1018,20 @@ exports.deleteUser = async (req, res) => {
     const before = user.toObject();
     user.isActive = false;
     await user.save();
+
+    // Sync BusinessMembership status so deactivated staff immediately free up plan staff slots
+    try {
+      const BusinessMembership = require('../models/BusinessMembership');
+      const targetBizId = req.businessId || user.businessId || req.user?.currentBusinessId || req.user?.businessId;
+      await BusinessMembership.updateMany(
+        {
+          userId: user._id,
+          ...(targetBizId ? { businessId: targetBizId } : {}),
+          role: { $ne: 'OWNER' },
+        },
+        { $set: { status: 'SUSPENDED' } },
+      );
+    } catch (_) {}
 
     await AuditLog.create({
       businessId: req.businessId || user.businessId || req.user?.currentBusinessId || req.user?.businessId,

@@ -171,6 +171,11 @@ class QuotationService {
             ? p.enhancedImageUrl
             : p.enhancedImageUrl || p.originalImageUrl || p.imageUrl)
         : raw.imageUrl;
+      const hasExplicitPrice =
+        raw.unitPrice !== undefined &&
+        raw.unitPrice !== null &&
+        raw.unitPrice !== '' &&
+        raw.isManualPrice === true;
       return {
         ...raw,
         productId: p?._id || raw.productId || null,
@@ -181,6 +186,7 @@ class QuotationService {
         imageUrl: img || '',
         unitOfMeasure: raw.unitOfMeasure || p?.unitOfMeasure || 'each',
         unitPrice: raw.unitPrice !== undefined ? Number(raw.unitPrice) : Number(p?.unitPrice || 0),
+        hasManualPrice: hasExplicitPrice,
         taxRate: raw.taxRate !== undefined ? Number(raw.taxRate) : Number(p?.taxRate || 0),
       };
     });
@@ -271,7 +277,9 @@ class QuotationService {
             variantSku: it.variantSku || undefined,
             unitCode: it.unitCode || 'BASE',
             quantity: Number(it.quantity || 1),
-            requestedUnitPrice: it.unitPrice != null ? Number(it.unitPrice) : undefined,
+            // Only pass requestedUnitPrice when the user explicitly overrode the line price;
+            // otherwise let PricingEngineService resolve price lists, tiers, agreements & promos.
+            requestedUnitPrice: it.hasManualPrice && it.unitPrice != null ? Number(it.unitPrice) : undefined,
             requestedDiscount: it.lineDiscount != null ? Number(it.lineDiscount) : undefined,
             taxRate: it.taxRate != null ? Number(it.taxRate) : undefined,
           })),
@@ -389,8 +397,37 @@ class QuotationService {
       additionalChargesLabel: payload.additionalChargesLabel || 'Additional Charges',
       totalAmount: totals.totalAmount,
       notes: payload.notes || '',
-      termsAndConditions: payload.termsAndConditions || bizCtx.defaultTerms,
+      ...(() => {
+        const cleanTermsList = Array.isArray(payload.termsList)
+          ? payload.termsList.map((t) => String(t || '').trim()).filter(Boolean)
+          : [];
+        const resolvedTermsText =
+          cleanTermsList.length > 0
+            ? cleanTermsList.join('\n')
+            : payload.termsAndConditions || bizCtx.defaultTerms || '';
+        const finalTermsList =
+          cleanTermsList.length > 0
+            ? cleanTermsList
+            : resolvedTermsText
+              ? resolvedTermsText.split('\n').map((s) => s.trim()).filter(Boolean)
+              : [];
+        return {
+          termsList: finalTermsList,
+          termsAndConditions: resolvedTermsText,
+        };
+      })(),
       paymentInstructions: payload.paymentInstructions || '',
+      paymentAccountDetails: (() => {
+        const p = payload.paymentAccountDetails;
+        if (!p || typeof p !== 'object') return undefined;
+        const clean = {
+          bankName: String(p.bankName || '').trim(),
+          accountName: String(p.accountName || '').trim(),
+          accountNumber: String(p.accountNumber || '').trim(),
+          paymentNote: String(p.paymentNote || '').trim(),
+        };
+        return Object.values(clean).some(Boolean) ? clean : undefined;
+      })(),
       createdBy: userId,
     });
 
@@ -503,8 +540,32 @@ class QuotationService {
     if (payload.discountType !== undefined) doc.discountType = payload.discountType;
     if (payload.discountValue !== undefined) doc.discountValue = Number(payload.discountValue || 0);
     if (payload.notes !== undefined) doc.notes = payload.notes;
-    if (payload.termsAndConditions !== undefined) doc.termsAndConditions = payload.termsAndConditions;
+    if (Array.isArray(payload.termsList)) {
+      const cleanTerms = payload.termsList.map((t) => String(t || '').trim()).filter(Boolean);
+      doc.termsList = cleanTerms;
+      doc.termsAndConditions = cleanTerms.join('\n');
+    } else if (payload.termsAndConditions !== undefined) {
+      doc.termsAndConditions = payload.termsAndConditions;
+      doc.termsList = String(payload.termsAndConditions || '')
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
     if (payload.paymentInstructions !== undefined) doc.paymentInstructions = payload.paymentInstructions;
+    if (payload.paymentAccountDetails !== undefined) {
+      const p = payload.paymentAccountDetails;
+      if (p && typeof p === 'object') {
+        const clean = {
+          bankName: String(p.bankName || '').trim(),
+          accountName: String(p.accountName || '').trim(),
+          accountNumber: String(p.accountNumber || '').trim(),
+          paymentNote: String(p.paymentNote || '').trim(),
+        };
+        doc.paymentAccountDetails = Object.values(clean).some(Boolean) ? clean : undefined;
+      } else {
+        doc.paymentAccountDetails = undefined;
+      }
+    }
     if (payload.additionalChargesLabel !== undefined) doc.additionalChargesLabel = payload.additionalChargesLabel;
 
     await doc.save();
@@ -769,7 +830,14 @@ class QuotationService {
       totalAmount: doc.totalAmount,
       notes: doc.notes,
       termsAndConditions: doc.termsAndConditions,
+      termsList:
+        Array.isArray(doc.termsList) && doc.termsList.length > 0
+          ? doc.termsList
+          : doc.termsAndConditions
+            ? String(doc.termsAndConditions).split('\n').map((s) => s.trim()).filter(Boolean)
+            : [],
       paymentInstructions: doc.paymentInstructions,
+      paymentAccountDetails: doc.paymentAccountDetails || null,
       shareToken: doc.shareToken,
     };
   }

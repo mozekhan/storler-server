@@ -5,8 +5,8 @@ class JWTService {
   constructor() {
     this.secret = process.env.JWT_SECRET;
     this.refreshSecret = process.env.JWT_REFRESH_SECRET;
-    this.accessExpiry = process.env.JWT_EXPIRE || '15m';
-    this.refreshExpiry = process.env.JWT_REFRESH_EXPIRE || '7d';
+    this.accessExpiry = process.env.JWT_EXPIRES_IN || process.env.JWT_EXPIRE || '15m';
+    this.refreshExpiry = process.env.JWT_REFRESH_EXPIRES_IN || process.env.JWT_REFRESH_EXPIRE || '7d';
   }
 
   generateAccessToken(userId) {

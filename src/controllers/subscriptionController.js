@@ -153,3 +153,44 @@ exports.getUsage = async (req, res, next) => {
     return next(error);
   }
 };
+
+/**
+ * POST /api/subscriptions/switch-to-free
+ * Explicit owner-initiated switch to the never-expiring FREE plan (preserves 100% of existing data).
+ * Exempt from read-only expiry lock so expired businesses can choose either to renew or switch to Free.
+ */
+exports.switchToFree = async (req, res, next) => {
+  try {
+    const { isBusinessOwnerRole } = require('../config/roles');
+    const effectiveRole = req.user?.effectiveBusinessRole || req.user?.role;
+    const isOwner =
+      req.businessMembership?.role === 'OWNER' || isBusinessOwnerRole(effectiveRole);
+
+    if (!isOwner) {
+      return res.status(403).json({
+        success: false,
+        code: 'OWNER_ONLY',
+        message: 'Only the business owner can switch the subscription to the Free plan.',
+      });
+    }
+
+    const entitlement = await SubscriptionService.switchToFreePlan(req.businessId, req.user);
+
+    res.json({
+      success: true,
+      message:
+        'Your business has been switched to the Free plan. All existing data remains safely preserved.',
+      data: {
+        subscription: entitlement.subscription,
+        plan: {
+          code: entitlement.planCode,
+          name: entitlement.planName,
+          features: entitlement.features,
+          limits: entitlement.limits,
+        },
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};

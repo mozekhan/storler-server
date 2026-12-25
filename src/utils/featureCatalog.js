@@ -107,6 +107,22 @@ const FEATURE_METADATA = {
     shortDescription: 'Connect Storler programmatically to external ERP and e-commerce workflows.',
     benefits: ['Enterprise programmatic integration support'],
   },
+  dataExport: {
+    label: 'Full Business & Store Data Export',
+    shortDescription: 'Export complete business or store records in PDF, Excel (.xlsx), and CSV formats.',
+    benefits: [
+      'Download multi-sheet Excel workbooks, formatted PDFs, and CSV bundles',
+      'Export entire business or individual store data with date-range filtering',
+    ],
+  },
+  barcodeConfiguration: {
+    label: 'Barcode Configuration & Label Printing',
+    shortDescription: 'Configure barcode formats, regenerate product barcodes, and print individual or bulk barcode labels.',
+    benefits: [
+      'Print custom-sized thermal labels and A4 barcode sticker sheets',
+      'Configure Code 128 or QR label formats and batch-print product labels',
+    ],
+  },
 };
 
 const LIMIT_METADATA = {
@@ -264,43 +280,54 @@ async function getNormalizedPublicPlans() {
   });
 }
 
+const PLAN_TIER_ORDER = { FREE: 1, BASIC: 2, PRO: 3, ENTERPRISE: 4 };
+
+function sortPlansAscending(list = []) {
+  return [...list].sort((a, b) => {
+    const ao = PLAN_TIER_ORDER[String(a.code || '').toUpperCase()] || a.sortOrder || 99;
+    const bo = PLAN_TIER_ORDER[String(b.code || '').toUpperCase()] || b.sortOrder || 99;
+    if (ao !== bo) return ao - bo;
+    return Number(a.priceNGN || 0) - Number(b.priceNGN || 0);
+  });
+}
+
 /**
  * Determine the lowest-tier plan that includes a given featureKey.
  */
 function resolveRequiredPlanForFeature(featureKey, normalizedPlans) {
-  for (const p of normalizedPlans || []) {
+  for (const p of sortPlansAscending(normalizedPlans || [])) {
     const feats = toPlainMap(p.features);
     if (feats[featureKey] === true) {
       return p.code;
     }
   }
-  // Fallback to canonical defaults
-  for (const [code, def] of Object.entries(PLAN_DEFAULTS)) {
+  // Fallback to canonical defaults sorted strictly by tier hierarchy
+  for (const def of sortPlansAscending(Object.values(PLAN_DEFAULTS))) {
     if (def.features?.[featureKey] === true) {
-      return code;
+      return def.code;
     }
   }
-  return 'ENTERPRISE';
+  return 'PRO';
 }
 
 /**
  * Determine the lowest-tier plan that offers a higher limit than currentLimit (or unlimited = -1).
  */
 function resolveUpgradePlanForLimit(limitKey, currentLimit, normalizedPlans) {
-  for (const p of normalizedPlans || []) {
+  for (const p of sortPlansAscending(normalizedPlans || [])) {
     const lims = toPlainMap(p.limits);
     const val = lims[limitKey];
     if (val === -1 || (typeof val === 'number' && val > (currentLimit ?? 0))) {
       return p.code;
     }
   }
-  for (const [code, def] of Object.entries(PLAN_DEFAULTS)) {
+  for (const def of sortPlansAscending(Object.values(PLAN_DEFAULTS))) {
     const val = def.limits?.[limitKey];
     if (val === -1 || (typeof val === 'number' && val > (currentLimit ?? 0))) {
-      return code;
+      return def.code;
     }
   }
-  return 'ENTERPRISE';
+  return 'PRO';
 }
 
 /**

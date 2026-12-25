@@ -50,12 +50,9 @@ module.exports = async function enterpriseGate(req, res, next) {
       });
     }
 
-    // 2. Check business role authorization — OWNER / BUSINESS_OWNER / ADMIN
+    // 2. Check business role authorization strictly from active business membership — OWNER / ADMIN
     const membershipRole = req.businessMembership?.role || null;
-    const isAllowedRole =
-      membershipRole === 'OWNER' ||
-      membershipRole === 'ADMIN' ||
-      (isBusinessOwnerRole(req.user?.role) && Boolean(req.businessMembership));
+    const isAllowedRole = membershipRole === 'OWNER' || membershipRole === 'ADMIN';
 
     if (!isAllowedRole) {
       return denyWithDiagnostic(res, {

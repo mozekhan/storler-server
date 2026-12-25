@@ -148,6 +148,17 @@ class InventoryService extends BaseService {
       await NotificationService.sendLowStockNotification(product, inventory);
     }
 
+    try {
+      const RealtimeSyncService = require("./realtimeSyncService");
+      RealtimeSyncService.emitBusinessEvent({
+        event: "inventory.updated",
+        entity: "Inventory",
+        entityId: inventory._id,
+        businessId: inventory.businessId,
+        storeId,
+      });
+    } catch (_) {}
+
     return inventory;
   }
 
@@ -253,6 +264,18 @@ class InventoryService extends BaseService {
       const product = await Product.findById(productId);
       await NotificationService.sendLowStockNotification(product, inventory);
     }
+
+    try {
+      const RealtimeSyncService = require("./realtimeSyncService");
+      RealtimeSyncService.emitBusinessEvent({
+        event: "inventory.updated",
+        entity: "Inventory",
+        entityId: inventory._id,
+        businessId: inventory.businessId,
+        storeId,
+        actorId: userId,
+      });
+    } catch (_) {}
 
     return {
       inventory,
@@ -446,8 +469,12 @@ class InventoryService extends BaseService {
     //   }
     // }
 
-        // ✅ Round 15/19: active store is resolved by storeContext middleware.
-    // The `user` object here is req.user — activeStoreId is on it.
+    // Strict business tenant scope on inventory list, product lookup & stats
+    if (user.businessId) {
+      filter.businessId = user.businessId;
+    }
+
+    // Active store resolved by storeContext middleware (req.activeStoreId)
     const activeStoreId =
       user.activeStoreId ||
       user.currentStoreId?._id ||
@@ -455,12 +482,12 @@ class InventoryService extends BaseService {
       user.storeId?._id ||
       user.storeId;
 
-    if (activeStoreId) {
-      filter.storeId = activeStoreId;
-    } else if (user.role === "SUPER_ADMIN" && requestedStoreId) {
+    if (requestedStoreId && String(requestedStoreId).toLowerCase() !== "all") {
       filter.storeId = requestedStoreId;
-    } else if (user.role === "SUPER_ADMIN") {
-      // SUPER_ADMIN with no store filter sees all — leave filter.storeId unset
+    } else if (activeStoreId && String(requestedStoreId || "").toLowerCase() !== "all") {
+      filter.storeId = activeStoreId;
+    } else if (user.role === "SUPER_ADMIN" || user.role === "BUSINESS_OWNER") {
+      // Consolidated view scoped strictly to user.businessId
     } else {
          return {
           inventory: [],
@@ -506,10 +533,14 @@ class InventoryService extends BaseService {
     // so `filter` and `populate.match` apply to the same set, and `total`
     // counts every match rather than only the current page.
     const productFilter = { isActive: true };
+    if (user.businessId) {
+      productFilter.businessId = user.businessId;
+    }
     if (search) {
       productFilter.$or = [
         { name: { $regex: search, $options: "i" } },
         { sku: { $regex: search, $options: "i" } },
+        { barcode: { $regex: search, $options: "i" } },
       ];
     }
     if (category) productFilter.category = category;
@@ -531,11 +562,14 @@ class InventoryService extends BaseService {
       .skip(skip)
       .limit(parseInt(limit));
 
-    // ✅ FIX: Get stats based on user role
+    // ✅ FIX: Get stats based on user role, strictly scoped to businessId
     let stats;
-    if (user.role === "SUPER_ADMIN" && !requestedStoreId) {
-      // Super Admin with no store filter - get all stores stats
+    if ((user.role === "SUPER_ADMIN" || user.role === "BUSINESS_OWNER") && !filter.storeId) {
+      const matchStage = user.businessId
+        ? { businessId: new mongoose.Types.ObjectId(String(user.businessId)) }
+        : {};
       const result = await Inventory.aggregate([
+        { $match: matchStage },
         {
           $group: {
             _id: null,
@@ -586,7 +620,7 @@ class InventoryService extends BaseService {
   /**
    * Get inventory by product
    */
-  async getInventoryByProduct(productId, storeId) {
+  async getInventoryByProduct(productId, storeId, businessId = null) {
     if (!productId) {
       throw new AppError("Product ID is required", 400);
     }
@@ -596,60 +630,95 @@ class InventoryService extends BaseService {
       throw new AppError("Store ID is required", 400);
     }
 
-    // Find inventory for this product and store
-    let inventory = await Inventory.findOne({
-      productId,
-      storeId,
-    }).populate({
-      path: "productId",
-      select:
-        "name sku category unitPrice costPrice minStockLevel maxStockLevel",
-    });
+    // Find inventory for this product and store (strictly tenant-scoped when businessId is provided)
+    const invQuery = { productId, storeId };
+    if (businessId) invQuery.businessId = businessId;
 
-    // If no inventory found, create one
+    let inventory = await Inventory.findOne(invQuery)
+      .populate({
+        path: "productId",
+        select:
+          "name sku barcode category unitPrice costPrice minStockLevel maxStockLevel storeId",
+      })
+      .populate("storeId", "name code");
+
+    let resolvedStoreId = storeId;
+    let notStockedInActiveStore = false;
+
+    // Never silently create phantom zero-stock DB rows on a read-only GET!
+    // If not stocked in the requested store, check the product's primary store inventory within the same business.
     if (!inventory) {
-      const product = await Product.findById(productId);
+      const productQuery = { _id: productId };
+      if (businessId) productQuery.businessId = businessId;
+      const product = await Product.findOne(productQuery).lean();
       if (!product) {
         throw new AppError("Product not found", 404);
       }
 
-      // Check if store exists
-      const store = await Store.findById(storeId);
-      if (!store) {
-        throw new AppError("Store not found", 404);
+      if (product.storeId && String(product.storeId) !== String(storeId)) {
+        const primaryInv = await Inventory.findOne({
+          productId,
+          storeId: product.storeId,
+          ...(businessId ? { businessId } : {}),
+        })
+          .populate({
+            path: "productId",
+            select:
+              "name sku barcode category unitPrice costPrice minStockLevel maxStockLevel storeId",
+          })
+          .populate("storeId", "name code");
+
+        if (primaryInv) {
+          inventory = primaryInv;
+          resolvedStoreId = product.storeId;
+          notStockedInActiveStore = true;
+        }
       }
 
-      // Create initial inventory record
-      inventory = await Inventory.create({
-        productId,
-        storeId,
-        quantity: 0,
-        reservedQuantity: 0,
-        reorderPoint: 5,
-        lastCounted: new Date(),
-      });
-
-      // Populate product details
-      inventory = await Inventory.findById(inventory._id).populate({
-        path: "productId",
-        select:
-          "name sku category unitPrice costPrice minStockLevel maxStockLevel",
-      });
+      // If truly no inventory exists in any store for this product yet, return a clean virtual 0-stock view
+      if (!inventory) {
+        const store = await Store.findOne({
+          _id: storeId,
+          ...(businessId ? { businessId } : {}),
+        })
+          .select("name code")
+          .lean();
+        return {
+          _id: null,
+          productId: product._id,
+          storeId: store || { _id: storeId },
+          quantity: 0,
+          reservedQuantity: 0,
+          availableQuantity: 0,
+          reorderPoint: product.minStockLevel ?? 5,
+          warehouseLocation: { aisle: "", shelf: "", bin: "" },
+          lastCounted: null,
+          notStockedInActiveStore: true,
+          movements: [],
+          auditLog: [],
+          product,
+        };
+      }
     }
 
-    // Get recent movements (last 50)
+    // Get recent movements (last 50) for the resolved store
     const recentMovements = await this.getRecentMovements(
       productId,
-      storeId,
+      resolvedStoreId,
       50,
     );
+
+    const qty = Number(inventory.quantity || 0);
+    const reserved = Number(inventory.reservedQuantity || 0);
 
     // Return enriched inventory data
     return {
       _id: inventory._id,
       productId: inventory.productId._id,
-      quantity: inventory.quantity || 0,
-      reservedQuantity: inventory.reservedQuantity || 0,
+      storeId: inventory.storeId,
+      quantity: qty,
+      reservedQuantity: reserved,
+      availableQuantity: Math.max(0, qty - reserved),
       reorderPoint: inventory.reorderPoint || 5,
       warehouseLocation: inventory.warehouseLocation || {
         aisle: "",
@@ -657,6 +726,7 @@ class InventoryService extends BaseService {
         bin: "",
       },
       lastCounted: inventory.lastCounted || null,
+      notStockedInActiveStore,
       movements: recentMovements,
       auditLog: recentMovements,
       product: inventory.productId,

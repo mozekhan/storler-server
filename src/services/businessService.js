@@ -114,9 +114,8 @@ class BusinessService extends BaseService {
           { session },
         );
 
-        // 3. Create the FREE subscription
+        // 3. Create the FREE subscription (never expires)
         const now = new Date();
-        const oneYear = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000);
 
         const [subscription] = await Subscription.create(
           [
@@ -131,8 +130,8 @@ class BusinessService extends BaseService {
               status: 'ACTIVE',
               provider: 'MANUAL',
               currentPeriodStart: now,
-              currentPeriodEnd: oneYear,
-              autoRenew: true,
+              currentPeriodEnd: null,
+              autoRenew: false,
             },
           ],
           { session },
@@ -324,6 +323,15 @@ class BusinessService extends BaseService {
       if (updateData[field] !== undefined) {
         business[field] = updateData[field];
       }
+    }
+
+    // If business contact email changed, reset its verification state
+    if (
+      updateData.email !== undefined &&
+      String(updateData.email || '').trim().toLowerCase() !== String(before.email || '').trim().toLowerCase()
+    ) {
+      business.emailVerified = false;
+      business.emailVerifiedAt = null;
     }
 
     if (updateData.settings && typeof updateData.settings === 'object') {

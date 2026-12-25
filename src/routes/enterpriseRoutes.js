@@ -3,6 +3,7 @@ const express = require('express');
 const router = express.Router();
 const protect = require('../middleware/auth');
 const tenantScope = require('../middleware/tenantScope');
+const storeContext = require('../middleware/storeContext');
 const enterpriseGate = require('../middleware/enterpriseGate');
 const enterpriseController = require('../controllers/enterpriseController');
 
@@ -15,8 +16,9 @@ router.use(tenantScope);
 router.get('/businesses', enterpriseController.getMyBusinesses);
 router.post('/switch-business', enterpriseController.switchBusiness);
 
-// Everything below requires Enterprise + OWNER/ADMIN
+// Everything below requires Enterprise + OWNER/ADMIN + validated store context
 router.use(enterpriseGate);
+router.use(storeContext);
 
 router.get('/overview', enterpriseController.getOverview);
 router.get('/revenue-chart', enterpriseController.getRevenueChart);

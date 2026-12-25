@@ -83,6 +83,10 @@ const businessSchema = new mongoose.Schema(
       default: true,
       index: true,
     },
+    emailVerified: {
+      type: Boolean,
+    },
+    emailVerifiedAt: Date,
     onboardingStep: {
       type: String,
       enum: ['created', 'store_setup', 'product_setup', 'completed'],
@@ -100,6 +104,14 @@ const businessSchema = new mongoose.Schema(
       catalogueTagline: String,
       taxRate: { type: Number, default: 0, min: 0, max: 100 },
       defaultLowStockThreshold: { type: Number, default: 5 },
+      receiptSettings: {
+        paperSize: { type: String, enum: ['58mm', '80mm', 'A4'], default: '80mm' },
+        showLogo: { type: Boolean, default: true },
+        showQrCode: { type: Boolean, default: true },
+        showCustomerDetails: { type: Boolean, default: true },
+        showTaxBreakdown: { type: Boolean, default: true },
+        showDiscounts: { type: Boolean, default: true },
+      },
     },
     // Denormalized for fast queries; kept in sync by Phase 3 usage tracker
     metrics: {

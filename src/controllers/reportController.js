@@ -4,6 +4,12 @@ const ReportService = require('../services/reportService');
 const PDFExportService = require('../services/pdfExportService');
 const { AppError } = require('../middleware/errorHandler');
 const AuditLog = require('../models/AuditLog');
+const { isBusinessOwnerRole } = require('../config/roles');
+
+const isVerifiedOwner = (req) =>
+  req.businessMembership
+    ? req.businessMembership.role === 'OWNER'
+    : isBusinessOwnerRole(req.user?.effectiveBusinessRole || req.user?.role);
 
 const normalizeObjectId = (value) => {
     if (!value || value === "undefined" || value === "null") {
@@ -49,7 +55,7 @@ exports.salesReport = async (req, res) => {
       });
     }
 
-    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
+    const storeFilter = isVerifiedOwner(req) ? storeId : req.activeStoreId;
     // req.user.storeId;
 
     const filters = {
@@ -139,7 +145,7 @@ exports.downloadSalesReport = async (req, res) => {
       });
     }
 
-    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
+    const storeFilter = isVerifiedOwner(req) ? storeId : req.activeStoreId;
     // req.user.storeId;
 
     const filters = {
@@ -194,7 +200,7 @@ exports.inventoryReport = async (req, res) => {
     } = req.query;
 
     const category = normalizeObjectId(req.query.category);
-    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
+    const storeFilter = isVerifiedOwner(req) ? storeId : req.activeStoreId;
     // req.user.storeId;
 
     const filters = {
@@ -256,7 +262,7 @@ exports.downloadInventoryReport = async (req, res) => {
     } = req.query;
 
     const category = normalizeObjectId(req.query.category);
-    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
+    const storeFilter = isVerifiedOwner(req) ? storeId : req.activeStoreId;
     // req.user.storeId;
 
     const filters = {
@@ -316,7 +322,7 @@ exports.financialReport = async (req, res) => {
       });
     }
 
-    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
+    const storeFilter = isVerifiedOwner(req) ? storeId : req.activeStoreId;
     // req.user.storeId;
 
     const filters = {
@@ -387,7 +393,7 @@ exports.downloadFinancialReport = async (req, res) => {
       });
     }
 
-    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
+    const storeFilter = isVerifiedOwner(req) ? storeId : req.activeStoreId;
     // req.user.storeId;
 
     const filters = {
@@ -433,7 +439,7 @@ exports.auditReport = async (req, res) => {
       offset = 0,
     } = req.query;
 
-    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
+    const storeFilter = isVerifiedOwner(req) ? storeId : req.activeStoreId;
     // req.user.storeId;
 
     const filters = {
@@ -481,7 +487,7 @@ exports.downloadAuditReport = async (req, res) => {
       offset = 0,
     } = req.query;
 
-    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
+    const storeFilter = isVerifiedOwner(req) ? storeId : req.activeStoreId;
     // req.user.storeId;
 
     const filters = {
@@ -530,9 +536,9 @@ exports.storeComparisonReport = async (req, res) => {
 
     const ids = storeIds.split(',');
 
-    if (req.user.role !== 'SUPER_ADMIN') {
-      const filteredIds = ids.filter(id => id === req.activeStoreId.toString());
-        // req.user.storeId.toString());
+    if (!isVerifiedOwner(req)) {
+      const activeId = req.activeStoreId ? req.activeStoreId.toString() : null;
+      const filteredIds = activeId ? ids.filter(id => id === activeId) : [];
       if (filteredIds.length === 0) {
         return res.status(403).json({
           success: false,
@@ -595,9 +601,9 @@ exports.downloadStoreComparisonReport = async (req, res) => {
 
     const ids = storeIds.split(',');
 
-    if (req.user.role !== 'SUPER_ADMIN') {
-      const filteredIds = ids.filter(id => id === req.activeStoreId.toString());
-        // req.user.storeId.toString());
+    if (!isVerifiedOwner(req)) {
+      const activeId = req.activeStoreId ? req.activeStoreId.toString() : null;
+      const filteredIds = activeId ? ids.filter(id => id === activeId) : [];
       if (filteredIds.length === 0) {
         return res.status(403).json({
           success: false,
@@ -645,7 +651,7 @@ exports.userPerformanceReport = async (req, res) => {
       });
     }
 
-    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
+    const storeFilter = isVerifiedOwner(req) ? storeId : req.activeStoreId;
     // req.user.storeId;
 
     const report = await ReportService.generateUserPerformanceReport(
@@ -682,7 +688,7 @@ exports.downloadUserPerformanceReport = async (req, res) => {
       });
     }
 
-    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
+    const storeFilter = isVerifiedOwner(req) ? storeId : req.activeStoreId;
     // req.user.storeId;
 
     const report = await ReportService.generateUserPerformanceReport(
@@ -733,7 +739,7 @@ exports.productPerformanceReport = async (req, res) => {
       });
     }
 
-    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
+    const storeFilter = isVerifiedOwner(req) ? storeId : req.activeStoreId;
     // req.user.storeId;
 
     
@@ -776,7 +782,7 @@ exports.downloadProductPerformanceReport = async (req, res) => {
       });
     }
 
-    const storeFilter = req.user.role === 'SUPER_ADMIN' ? storeId : req.activeStoreId;
+    const storeFilter = isVerifiedOwner(req) ? storeId : req.activeStoreId;
 
     const report = await ReportService.generateProductPerformanceReport(
       req.businessId,

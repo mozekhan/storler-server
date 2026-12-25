@@ -42,6 +42,14 @@ const storeSchema = new mongoose.Schema({
     default: "UTC",
   },
   receiptFooter: String,
+  receiptSettings: {
+    paperSize: { type: String, enum: ['58mm', '80mm', 'A4'] },
+    showLogo: Boolean,
+    showQrCode: Boolean,
+    showCustomerDetails: Boolean,
+    showTaxBreakdown: Boolean,
+    showDiscounts: Boolean,
+  },
   isActive: {
     type: Boolean,
     default: true,

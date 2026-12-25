@@ -117,7 +117,10 @@ class SecurityConfig {
 
   // CORS configuration
   getCorsConfig() {
-    const allowedOrigins = (process.env.CORS_ORIGIN || 'http://localhost:3000').split(',');
+    const allowedOrigins = (process.env.CORS_ORIGIN || 'http://localhost:3000')
+      .split(',')
+      .map((o) => o.trim())
+      .filter(Boolean);
     
     return {
       origin: (origin, callback) => {
@@ -140,7 +143,11 @@ class SecurityConfig {
         'Origin',
         'Access-Control-Allow-Origin',
         'X-Store-Id',
-        'X-Business-Id'
+        'X-Business-Id',
+        'X-Device-Id',
+        'X-Device-Name',
+        'X-Device-Platform',
+        'X-Client-Source'
       ],
       exposedHeaders: ['X-Request-Id', 'X-RateLimit-Limit', 'X-RateLimit-Remaining'],
       maxAge: 86400 // 24 hours

@@ -87,36 +87,42 @@ class CatalogueService {
       stockByProduct.set(key, (stockByProduct.get(key) || 0) + avail);
     }
 
-    // Optional Price List price resolution for wholesale/custom catalogues
-    const listPriceByProduct = new Map();
-    if (filters.priceListId && mongoose.Types.ObjectId.isValid(filters.priceListId) && productIds.length > 0) {
-      const ProductPrice = require('../models/ProductPrice');
-      const listPrices = await ProductPrice.find({
-        businessId,
-        priceListId: filters.priceListId,
-        productId: { $in: productIds },
-        isActive: true,
-        variantSku: '',
-        unitCode: 'BASE',
-      })
-        .select('productId unitPrice')
-        .lean();
-      for (const lp of listPrices) {
-        listPriceByProduct.set(String(lp.productId), Number(lp.unitPrice));
-      }
+    // Resolve catalogue prices through central PricingEngineService (respects product pricingMode, price lists & promos)
+    const enginePriceByProduct = new Map();
+    if (productIds.length > 0) {
+      try {
+        const PricingEngineService = require('./pricingEngineService');
+        const evalRes = await PricingEngineService.evaluateCart({
+          businessId,
+          storeId: filters.storeId && mongoose.Types.ObjectId.isValid(filters.storeId) ? filters.storeId : null,
+          customerId: filters.customerId && mongoose.Types.ObjectId.isValid(filters.customerId) ? filters.customerId : null,
+          priceListId: filters.priceListId && mongoose.Types.ObjectId.isValid(filters.priceListId) ? filters.priceListId : null,
+          items: products.map((p) => ({
+            productId: p._id,
+            unitCode: 'BASE',
+            quantity: 1,
+          })),
+        });
+        for (const item of evalRes?.items || []) {
+          if (item?.productId != null && item?.unitPrice != null) {
+            enginePriceByProduct.set(String(item.productId), Number(item.unitPrice));
+          }
+        }
+      } catch (_) {}
     }
 
     const preferEnhanced = options.preferEnhancedImages !== false;
     const mapped = products.map((p) => {
       const stockQty = stockByProduct.get(String(p._id)) || 0;
-      const resolvedUnitPrice = listPriceByProduct.has(String(p._id))
-        ? listPriceByProduct.get(String(p._id))
+      const resolvedUnitPrice = enginePriceByProduct.has(String(p._id))
+        ? enginePriceByProduct.get(String(p._id))
         : Number(p.unitPrice || 0);
-      const chosenImage = preferEnhanced
-        ? (p.enhancedImageUrl && p.activeImageVersion === 'ENHANCED'
-            ? p.enhancedImageUrl
-            : p.enhancedImageUrl || p.originalImageUrl || p.imageUrl)
-        : (p.originalImageUrl || p.imageUrl);
+      const chosenImage =
+        p.activeImageVersion === 'ORIGINAL'
+          ? (p.originalImageUrl || p.imageUrl || p.enhancedImageUrl)
+          : preferEnhanced
+            ? (p.enhancedImageUrl || p.originalImageUrl || p.imageUrl)
+            : (p.originalImageUrl || p.imageUrl || p.enhancedImageUrl);
 
       return {
         productId: p._id,

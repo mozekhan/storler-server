@@ -267,6 +267,7 @@ class NotificationEngineService {
             channels: [
               ...(decision.inApp ? ['IN_APP'] : []),
               ...(decision.email ? ['EMAIL'] : []),
+              ...(decision.push ? ['PUSH'] : []),
             ],
             actionUrl: payload.actionUrl || null,
             requiresAcknowledgement: Boolean(payload.requiresAcknowledgement),

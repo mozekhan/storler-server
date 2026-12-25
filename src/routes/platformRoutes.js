@@ -99,4 +99,14 @@ router.get('/notifications/templates', requirePlatformPermission('notifications:
 router.post('/notifications/templates', requirePlatformPermission('notifications:manage'), notifMgmt.saveTemplate);
 router.get('/notifications/audit-logs', requirePlatformPermission('notifications:manage'), notifMgmt.listPlatformAuditLogs);
 
+// Dedicated Business Support Channels & Ticket Management
+const supportController = require('../controllers/supportController');
+router.get('/support/channels', requirePlatformPermission('support:manage'), supportController.getChannels);
+router.put('/support/channels', requirePlatformPermission('support:manage'), supportController.adminUpdateChannels);
+router.get('/support/tickets', requirePlatformPermission('support:manage'), supportController.adminListTickets);
+router.get('/support/tickets/:id', requirePlatformPermission('support:manage'), supportController.adminGetTicket);
+router.post('/support/tickets/:id/reply', requirePlatformPermission('support:manage'), supportController.adminReplyTicket);
+router.patch('/support/tickets/:id/status', requirePlatformPermission('support:manage'), supportController.adminUpdateTicketStatus);
+router.post('/support/tickets/:id/assign', requirePlatformPermission('support:manage'), supportController.adminAssignTicket);
+
 module.exports = router;

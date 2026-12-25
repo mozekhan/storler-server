@@ -101,13 +101,14 @@ exports.createTransactionWithItems = async (req, res) => {
       });
     }
 
-    // Resolve store context: SUPER_ADMIN must pass storeId (or use header);
-    // others are locked to their own store.
-    const targetStoreId =
-      req.user.role === 'BUSINESS_OWNER' || req.user.role === 'SUPER_ADMIN'
-        ? storeId || req.activeStoreId || req.headers['x-store-id'] || req.user.currentStoreId
-        : req.activeStoreId?._id || req.activeStoreId || req.user.storeId?._id || req.user.storeId;
-        // : req.user.storeId?._id || req.user.storeId;
+    // Resolve store context: BUSINESS_OWNER / SUPER_ADMIN may pass storeId (within their business);
+    // Store ADMIN & Sales staff are locked strictly to their validated active/assigned store.
+    const isVerifiedOwner = req.businessMembership
+      ? req.businessMembership.role === 'OWNER'
+      : req.user.role === 'BUSINESS_OWNER' || req.user.role === 'SUPER_ADMIN';
+    const targetStoreId = isVerifiedOwner
+      ? storeId || req.activeStoreId || req.headers['x-store-id'] || req.user.currentStoreId
+      : req.activeStoreId?._id || req.activeStoreId || req.user.storeId?._id || req.user.storeId;
 
     if (!targetStoreId) {
       return res.status(400).json({

@@ -10,8 +10,10 @@ const controller = require('../controllers/productFieldConfigController');
 router.use(protect);
 router.use(tenantScope);
 
-router.get('/product', requireFeature('customProductFields'), controller.getProductConfig);
-router.get('/pricing', requireFeature('customPricing'), controller.getPricingConfig);
+// Read-only field configs are available to all plans so basic product create/edit works on FREE/BASIC.
+// Customizing product/pricing field schemas (PUT) remains gated by plan entitlements.
+router.get('/product', controller.getProductConfig);
+router.get('/pricing', controller.getPricingConfig);
 router.put(
   '/product',
   requireFeature('customProductFields'),

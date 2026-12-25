@@ -1,6 +1,7 @@
 const NotificationEvent = require('../models/NotificationEvent');
 const NotificationCampaign = require('../models/NotificationCampaign');
 const NotificationEngineService = require('./notificationEngineService');
+const ExpoPushAdapter = require('./expoPushAdapter');
 
 let pollTimer = null;
 let isRunning = false;
@@ -45,6 +46,9 @@ async function runOutboxSweep({ batchSize = 25 } = {}) {
         processedCampaigns += 1;
       }
     }
+
+    // Poll due Expo push delivery receipts to clean up async DeviceNotRegistered tokens
+    await ExpoPushAdapter.pollPendingReceipts().catch(() => {});
   } catch (err) {
     console.error('[NotificationWorker] sweep error:', err.message);
   } finally {
@@ -55,11 +59,12 @@ async function runOutboxSweep({ batchSize = 25 } = {}) {
 }
 
 function startNotificationWorker({ intervalMs = 30000 } = {}) {
-  if (pollTimer) return;
+  if (pollTimer) return { stop: stopNotificationWorker };
   pollTimer = setInterval(() => {
     runOutboxSweep().catch(() => {});
   }, intervalMs);
   if (pollTimer.unref) pollTimer.unref();
+  return { stop: stopNotificationWorker };
 }
 
 function stopNotificationWorker() {

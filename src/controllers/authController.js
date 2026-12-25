@@ -9,6 +9,12 @@ const AuthService = require('../services/authService');
 const { AppError } = require('../middleware/errorHandler');
 const { validators } = require('../utils/validators');
 const AuditLog = require('../models/AuditLog');
+const {
+  setAuthCookies,
+  clearAuthCookies,
+  ensureDeviceIdCookie,
+} = require('../utils/authCookies');
+const LoginSecurityService = require('../services/loginSecurityService');
 
 /**
  * POST /api/auth/register
@@ -101,6 +107,7 @@ exports.register = async (req, res) => {
       currentStoreId: undefined,
       assignedStores: [],
       isActive: true,
+      emailVerified: false,
       onboardingStep: 'registered',
       termsAcceptedAt: acceptedAt,
       privacyAcceptedAt: acceptedAt,
@@ -133,28 +140,18 @@ exports.register = async (req, res) => {
       },
     }).catch(() => {});
 
-    // Set cookies (for web clients)
-    res.cookie('accessToken', accessToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
-      maxAge: 15 * 60 * 1000,
-      path: '/',
-    });
-    res.cookie('refreshToken', refreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-      path: '/',
-    });
+    // Set cookies (for web clients) using unified cookie helper
+    setAuthCookies(res, accessToken, refreshToken);
+    ensureDeviceIdCookie(req, res);
 
     // Response
     const userResponse = user.toObject();
     delete userResponse.password;
     delete userResponse.refreshToken;
+    delete userResponse.refreshTokens;
+    delete userResponse.emailVerificationTokenHash;
 
-    // Non-blocking welcome email via Resend
+    // Non-blocking welcome + email verification via Resend
     const emailService = require('../services/emailService');
     emailService
       .sendWelcomeEmail({
@@ -162,6 +159,9 @@ exports.register = async (req, res) => {
         name: user.firstName || user.name || user.email,
       })
       .catch(() => {});
+
+    const registerSource = sanitizeVerificationSource(req.body?.source || req.headers['x-client-source']);
+    issueAndSendEmailVerification(user, null, registerSource).catch(() => {});
 
     res.status(201).json({
       success: true,
@@ -253,11 +253,13 @@ async function reconcileOnboardingState(userDoc) {
 exports.login = async (req, res) => {
   try {
     const { email, password } = req.body;
+    const deviceId = ensureDeviceIdCookie(req, res);
     const result = await AuthService.login(
       email,
       password,
       req.ip,
-      req.headers['user-agent']
+      req.headers['user-agent'],
+      deviceId
     );
 
     // Set currentStoreId & reconcile onboarding state if user already has business + store
@@ -300,22 +302,8 @@ exports.login = async (req, res) => {
     //   },
     // });
 
-    // ✅ Phase 5: also set cookies so the web dashboard can use
-    // httpOnly cookie auth (safer than localStorage).
-    res.cookie('accessToken', result.accessToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
-      maxAge: 15 * 60 * 1000,
-      path: '/',
-    });
-    res.cookie('refreshToken', result.refreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-      path: '/',
-    });
+    // ✅ Unified httpOnly cookie auth (consistent across login, register, refresh & logout)
+    setAuthCookies(res, result.accessToken, result.refreshToken);
 
     // Resolve subscription summary for web/mobile portal routing
     let subscriptionSummary = null;
@@ -335,17 +323,16 @@ exports.login = async (req, res) => {
       }
     }
 
-    // Non-blocking security sign-in alert email via Resend
-    const emailService = require('../services/emailService');
-    if (populatedUser?.email) {
-      emailService
-        .sendLoginAlertEmail({
-          to: populatedUser.email,
-          name: populatedUser.firstName || populatedUser.name || populatedUser.email,
-          ipAddress: req.ip,
-          userAgent: req.headers['user-agent'],
-        })
-        .catch(() => {});
+    // Device-aware security notification: ONLY emails on new/unrecognized device or suspicious login
+    if (populatedUser?._id) {
+      LoginSecurityService.evaluateAndNotifyLogin({
+        user: populatedUser,
+        accountType: 'USER',
+        req,
+        deviceId,
+        businessId: result.activeBusiness?._id || populatedUser.currentBusinessId || null,
+        previousLastLogin: result.previousLastLogin || null,
+      }).catch(() => {});
     }
 
     res.json({
@@ -373,25 +360,15 @@ exports.login = async (req, res) => {
 exports.refreshToken = async (req, res) => {
   try {
     const refreshToken = req.cookies.refreshToken || req.body.refreshToken;
+    const deviceId = String(req.headers['x-device-id'] || req.cookies?.storler_device_id || '').trim();
     const result = await AuthService.refreshToken(
       refreshToken,
       req.ip,
-      req.headers['user-agent']
+      req.headers['user-agent'],
+      deviceId
     );
 
-    res.cookie('accessToken', result.accessToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'strict',
-      maxAge: 15 * 60 * 1000
-    });
-
-    res.cookie('refreshToken', result.refreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'strict',
-      maxAge: 7 * 24 * 60 * 60 * 1000
-    });
+    setAuthCookies(res, result.accessToken, result.refreshToken);
 
     res.json({
       success: true,
@@ -421,8 +398,7 @@ exports.logout = async (req, res) => {
       req.headers['user-agent']
     );
 
-    res.clearCookie('accessToken');
-    res.clearCookie('refreshToken');
+    clearAuthCookies(res);
 
     res.json({
       success: true,
@@ -433,6 +409,33 @@ exports.logout = async (req, res) => {
       success: false,
       message: error.message
     });
+  }
+};
+
+/**
+ * GET /api/auth/devices — List recognized login devices for the current user
+ */
+exports.listDevices = async (req, res) => {
+  try {
+    const devices = await LoginSecurityService.listDevices(req.user._id, 'USER');
+    res.json({ success: true, data: { devices } });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * DELETE /api/auth/devices/:id — Revoke a recognized device
+ */
+exports.revokeDevice = async (req, res) => {
+  try {
+    const revoked = await LoginSecurityService.revokeDevice(req.user._id, req.params.id, 'USER');
+    if (!revoked) {
+      return res.status(404).json({ success: false, message: 'Device not found' });
+    }
+    res.json({ success: true, message: 'Device revoked successfully', data: { device: revoked } });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
   }
 };
 
@@ -456,14 +459,48 @@ exports.getCurrentUser = async (req, res) => {
       _id, firstName, lastName, email, phone, role,
       storeId, currentStoreId, currentBusinessId, assignedStores,
       onboardingStep, permissions, activeStoreId, isActive, lastLogin, createdAt,
+      emailVerified, emailVerifiedAt, pendingEmail,
     } = req.user;
+
+    // Resolve active-business membership role & authoritative permissions so Web & Mobile
+    // always reflect the user's exact permissions for the selected business.
+    let effectiveBusinessRole = req.user.effectiveBusinessRole || role;
+    let effectivePermissions = Array.isArray(permissions) ? permissions : [];
+    const activeBizId = req.headers['x-business-id'] || currentBusinessId || null;
+    if (activeBizId) {
+      try {
+        const BusinessMembership = require('../models/BusinessMembership');
+        const { Roles, RolePermissions } = require('../config/roles');
+        const membership = await BusinessMembership.findOne({
+          businessId: activeBizId,
+          userId: _id,
+          status: 'ACTIVE',
+        }).lean();
+        if (membership) {
+          effectiveBusinessRole =
+            membership.role === 'OWNER'
+              ? Roles.BUSINESS_OWNER
+              : membership.legacyRole || (membership.role === 'ADMIN' ? Roles.ADMIN : role);
+          const rolePerms = RolePermissions[effectiveBusinessRole] || [];
+          const customPerms = Array.isArray(membership.permissions) ? membership.permissions : [];
+          effectivePermissions = Array.from(new Set([...rolePerms, ...customPerms]));
+        }
+      } catch (_) {}
+    }
 
     res.json({
       success: true,
       data: {
         _id, firstName, lastName, email, phone, role,
+        effectiveBusinessRole,
         storeId, currentStoreId, currentBusinessId, assignedStores,
-        onboardingStep, permissions, activeStoreId, isActive, lastLogin, createdAt,
+        onboardingStep,
+        permissions: effectivePermissions,
+        effectivePermissions,
+        activeStoreId, isActive, lastLogin, createdAt,
+        emailVerified: emailVerified === true,
+        emailVerifiedAt: emailVerifiedAt || null,
+        pendingEmail: pendingEmail || null,
       },
     });
   } catch (error) {
@@ -634,10 +671,10 @@ exports.deleteAccount = async (req, res, next) => {
     } catch {}
 
     try {
-      const PushToken = require('../models/PushToken');
-      await PushToken.updateMany(
+      const DevicePushToken = require('../models/DevicePushToken');
+      await DevicePushToken.updateMany(
         { userId: user._id },
-        { $set: { isActive: false } },
+        { $set: { isActive: false, deactivatedAt: new Date() } },
       );
     } catch {}
 
@@ -661,8 +698,7 @@ exports.deleteAccount = async (req, res, next) => {
     }).catch(() => {});
 
     // Clear auth cookies if present
-    res.clearCookie('accessToken');
-    res.clearCookie('refreshToken');
+    clearAuthCookies(res);
 
     // Non-blocking account deletion confirmation email
     try {
@@ -689,3 +725,337 @@ exports.deleteAccount = async (req, res, next) => {
     return next(error);
   }
 };
+
+// ============================================================
+// Email Verification Helpers & Endpoints (Phase 6)
+// ============================================================
+const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const EMAIL_VERIFICATION_COOLDOWN_MS = 60 * 1000; // 60 seconds
+
+function hashVerificationToken(rawToken) {
+  return crypto.createHash('sha256').update(String(rawToken || '')).digest('hex');
+}
+
+const ALLOWED_VERIFICATION_SOURCES = ['public', 'enterprise', 'mobile'];
+
+function sanitizeVerificationSource(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  return ALLOWED_VERIFICATION_SOURCES.includes(s) ? s : 'public';
+}
+
+function resolvePostVerificationDestination(source) {
+  const { getNotificationConfig } = require('../config/notificationConfig');
+  const cfg = getNotificationConfig();
+  const cleanSource = sanitizeVerificationSource(source);
+  const enterpriseBase = (
+    process.env.ENTERPRISE_WEB_URL ||
+    process.env.ENTERPRISE_PORTAL_URL ||
+    'https://enterprise.storler.com'
+  ).replace(/\/+$/, '');
+  const mobileScheme = String(cfg.mobileAppScheme || 'storler://').replace(/\/+$/, '');
+
+  if (cleanSource === 'enterprise') {
+    return { source: 'enterprise', redirectUrl: `${enterpriseBase}/overview`, label: 'Go to Enterprise Portal' };
+  }
+  if (cleanSource === 'mobile') {
+    const deepLink = mobileScheme.includes('://') ? `${mobileScheme}/email-verified` : `${mobileScheme}://email-verified`;
+    return { source: 'mobile', redirectUrl: deepLink, label: 'Open Storler Mobile App' };
+  }
+  return { source: 'public', redirectUrl: `${cfg.appPublicUrl}/login`, label: 'Continue to Sign In' };
+}
+
+/**
+ * Generates a cryptographically secure single-use verification token, stores ONLY
+ * its SHA-256 hash on the User document, and dispatches the branded verification email.
+ * Never logs the raw token.
+ */
+async function issueAndSendEmailVerification(userDoc, targetEmail = null, source = 'public') {
+  if (!userDoc || !userDoc._id) return { sent: false };
+  const recipientEmail = String(targetEmail || userDoc.pendingEmail || userDoc.email || '')
+    .trim()
+    .toLowerCase();
+  if (!recipientEmail) return { sent: false };
+
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  const tokenHash = hashVerificationToken(rawToken);
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + EMAIL_VERIFICATION_TTL_MS);
+
+  await User.updateOne(
+    { _id: userDoc._id },
+    {
+      $set: {
+        emailVerificationTokenHash: tokenHash,
+        emailVerificationExpiry: expiresAt,
+        emailVerificationSentAt: now,
+      },
+    },
+  );
+
+  const { getNotificationConfig } = require('../config/notificationConfig');
+  const ResendEmailAdapter = require('../services/resendEmailAdapter');
+  const cfg = getNotificationConfig();
+  const safeSource = sanitizeVerificationSource(source);
+  const baseVerifyHost =
+    safeSource === 'enterprise'
+      ? (process.env.ENTERPRISE_WEB_URL || process.env.ENTERPRISE_PORTAL_URL || cfg.appPublicUrl).replace(/\/+$/, '')
+      : cfg.appPublicUrl;
+  const verifyUrl = `${baseVerifyHost}/verify-email?token=${encodeURIComponent(rawToken)}&source=${encodeURIComponent(safeSource)}`;
+
+  const delivery = await ResendEmailAdapter.sendTrackedEmail({
+    to: recipientEmail,
+    templateKey: 'email_verification',
+    templateData: {
+      userName: userDoc.firstName || userDoc.name || 'there',
+      expiresIn: '24 hours',
+      verifyUrl,
+    },
+    category: 'SECURITY',
+    isMandatory: true,
+    businessId: userDoc.currentBusinessId || userDoc.businessId || null,
+    recipientUserId: userDoc._id,
+  });
+
+  return { sent: true, deliveryStatus: delivery?.status || 'SENT', expiresAt };
+}
+
+/**
+ * POST /api/auth/verify-email
+ * Public — scanner-safe POST confirmation (does not mutate on GET).
+ * Body: { token }
+ */
+exports.verifyEmail = async (req, res) => {
+  try {
+    const rawToken = String(req.body?.token || '').trim();
+    if (!rawToken || rawToken.length < 32) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_VERIFICATION_TOKEN',
+        message: 'Verification link is invalid or malformed. Please request a new verification email.',
+      });
+    }
+
+    const tokenHash = hashVerificationToken(rawToken);
+    const user = await User.findOne({ emailVerificationTokenHash: tokenHash })
+      .select('+emailVerificationTokenHash +emailVerificationExpiry +emailVerificationSentAt');
+
+    if (!user) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_OR_USED_TOKEN',
+        message: 'This verification link is invalid or has already been used. Please request a new verification email if needed.',
+      });
+    }
+
+    if (user.emailVerificationExpiry && user.emailVerificationExpiry.getTime() < Date.now()) {
+      // Clear expired token so it cannot be retried
+      user.emailVerificationTokenHash = undefined;
+      user.emailVerificationExpiry = undefined;
+      await user.save();
+
+      return res.status(400).json({
+        success: false,
+        code: 'VERIFICATION_TOKEN_EXPIRED',
+        message: 'This verification link has expired. Please request a new verification email.',
+      });
+    }
+
+    const verifiedAt = new Date();
+    const previousEmail = user.email;
+
+    // If verifying a pending email change, ensure it is not taken by another account
+    if (user.pendingEmail && user.pendingEmail !== user.email) {
+      const conflict = await User.findOne({
+        email: user.pendingEmail,
+        _id: { $ne: user._id },
+      }).lean();
+      if (conflict) {
+        return res.status(409).json({
+          success: false,
+          code: 'EMAIL_ALREADY_IN_USE',
+          message: 'This email address is already registered to another account.',
+        });
+      }
+      user.email = user.pendingEmail;
+      user.pendingEmail = undefined;
+    }
+
+    user.emailVerified = true;
+    user.emailVerifiedAt = verifiedAt;
+    user.emailVerificationTokenHash = undefined;
+    user.emailVerificationExpiry = undefined;
+    await user.save();
+
+    // Sync owned Business documents whose contact email matches (or owner is this user)
+    try {
+      const Business = require('../models/Business');
+      await Business.updateMany(
+        {
+          $or: [
+            { ownerId: user._id, email: { $in: [user.email, null, ''] } },
+            { email: user.email },
+          ],
+        },
+        {
+          $set: {
+            emailVerified: true,
+            emailVerifiedAt: verifiedAt,
+          },
+        },
+      );
+    } catch (_) {}
+
+    // Invalidate auth middleware cache so subsequent requests immediately see emailVerified: true
+    try {
+      const { protect } = require('../middleware/auth');
+      if (typeof protect?.invalidateUserAuthCache === 'function') {
+        protect.invalidateUserAuthCache(user._id);
+      }
+    } catch (_) {}
+
+    await AuditLog.create({
+      businessId: user.currentBusinessId || user.businessId || null,
+      actorId: user._id,
+      actorRole: user.role,
+      action: 'UPDATE',
+      resourceType: 'User',
+      resourceId: user._id,
+      details: {
+        before: { email: previousEmail, emailVerified: false },
+        after: { email: user.email, emailVerified: true, emailVerifiedAt: verifiedAt },
+        metadata: {
+          ipAddress: req.ip,
+          userAgent: req.headers['user-agent'],
+          source: 'email_verification',
+        },
+      },
+    }).catch(() => {});
+
+    const destination = resolvePostVerificationDestination(req.body?.source || req.query?.source);
+
+    return res.json({
+      success: true,
+      message: 'Your email address has been verified successfully.',
+      data: {
+        verified: true,
+        email: user.email,
+        emailVerified: true,
+        emailVerifiedAt: verifiedAt,
+        source: destination.source,
+        redirectUrl: destination.redirectUrl,
+        redirectLabel: destination.label,
+      },
+    });
+  } catch (error) {
+    console.error('[verifyEmail] error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Could not verify email right now. Please try again.',
+    });
+  }
+};
+
+/**
+ * POST /api/auth/resend-verification
+ * Authenticated — enforces 60s cooldown, invalidates previous token, sends a fresh link.
+ */
+exports.resendVerification = async (req, res) => {
+  try {
+    const user = await User.findById(req.user._id).select(
+      '+emailVerificationSentAt +emailVerificationTokenHash +emailVerificationExpiry',
+    );
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found' });
+    }
+
+    if (user.emailVerified === true && !user.pendingEmail) {
+      return res.json({
+        success: true,
+        alreadyVerified: true,
+        message: 'Your email address is already verified.',
+        data: {
+          emailVerified: true,
+          emailVerifiedAt: user.emailVerifiedAt || null,
+          email: user.email,
+        },
+      });
+    }
+
+    if (user.emailVerificationSentAt) {
+      const elapsed = Date.now() - new Date(user.emailVerificationSentAt).getTime();
+      if (elapsed < EMAIL_VERIFICATION_COOLDOWN_MS) {
+        const retryAfterSeconds = Math.ceil((EMAIL_VERIFICATION_COOLDOWN_MS - elapsed) / 1000);
+        return res.status(429).json({
+          success: false,
+          code: 'VERIFICATION_COOLDOWN',
+          retryAfterSeconds,
+          message: `Please wait ${retryAfterSeconds} seconds before requesting another verification email.`,
+        });
+      }
+    }
+
+    const resendSource = sanitizeVerificationSource(req.body?.source || req.headers['x-client-source']);
+    const result = await issueAndSendEmailVerification(user, user.pendingEmail || user.email, resendSource);
+
+    return res.json({
+      success: true,
+      message: `Verification email sent to ${user.pendingEmail || user.email}.`,
+      data: {
+        email: user.pendingEmail || user.email,
+        deliveryStatus: result.deliveryStatus,
+        expiresAt: result.expiresAt,
+        cooldownSeconds: Math.floor(EMAIL_VERIFICATION_COOLDOWN_MS / 1000),
+      },
+    });
+  } catch (error) {
+    console.error('[resendVerification] error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Could not send verification email right now. Please try again.',
+    });
+  }
+};
+
+/**
+ * GET /api/auth/verification-status
+ * Authenticated — returns current verification status & resend cooldown info.
+ */
+exports.getVerificationStatus = async (req, res) => {
+  try {
+    const user = await User.findById(req.user._id)
+      .select('email pendingEmail emailVerified emailVerifiedAt +emailVerificationSentAt')
+      .lean();
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found' });
+    }
+
+    let retryAfterSeconds = 0;
+    if (user.emailVerificationSentAt) {
+      const elapsed = Date.now() - new Date(user.emailVerificationSentAt).getTime();
+      if (elapsed < EMAIL_VERIFICATION_COOLDOWN_MS) {
+        retryAfterSeconds = Math.ceil((EMAIL_VERIFICATION_COOLDOWN_MS - elapsed) / 1000);
+      }
+    }
+
+    return res.json({
+      success: true,
+      data: {
+        email: user.email,
+        pendingEmail: user.pendingEmail || null,
+        emailVerified: user.emailVerified === true,
+        emailVerifiedAt: user.emailVerifiedAt || null,
+        canResend: retryAfterSeconds === 0 && (user.emailVerified !== true || Boolean(user.pendingEmail)),
+        retryAfterSeconds,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load email verification status',
+    });
+  }
+};
+
+// Export helper for tests & internal reuse
+exports._issueAndSendEmailVerification = issueAndSendEmailVerification;
+exports._hashVerificationToken = hashVerificationToken;

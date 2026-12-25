@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const PaymentService = require("../services/paymentService");
 
 /**
@@ -5,15 +6,27 @@ const PaymentService = require("../services/paymentService");
  */
 exports.getPayments = async (req, res) => {
   try {
-    const { page, limit, status, search, startDate, endDate, storeId: queryStoreId } =
-      req.query;
+    const {
+      page,
+      limit,
+      status,
+      method,
+      paymentMethod,
+      search,
+      startDate,
+      endDate,
+      sortBy,
+      sortOrder,
+      storeId: queryStoreId,
+    } = req.query;
 
     const isAllStores = String(queryStoreId || '').toLowerCase() === 'all';
-    const isOwnerOrAdmin = ['BUSINESS_OWNER', 'SUPER_ADMIN', 'ADMIN'].includes(req.user?.role) ||
-      req.user?.effectiveBusinessRole === 'BUSINESS_OWNER';
+    const isOwner = req.businessMembership
+      ? req.businessMembership.role === 'OWNER'
+      : ['BUSINESS_OWNER', 'SUPER_ADMIN'].includes(req.user?.effectiveBusinessRole || req.user?.role);
 
-    const storeId = isAllStores && isOwnerOrAdmin ? null : (queryStoreId && !isAllStores ? queryStoreId : req.activeStoreId);
-    if (!storeId && !(isAllStores && isOwnerOrAdmin)) {
+    const storeId = isAllStores && isOwner ? null : req.activeStoreId;
+    if (!storeId && !(isAllStores && isOwner)) {
       return res.status(400).json({
         success: false,
         message: 'Store context required. Select a store first.',
@@ -24,9 +37,12 @@ exports.getPayments = async (req, res) => {
       page,
       limit,
       status,
+      method: method || paymentMethod,
       search,
       startDate,
       endDate,
+      sortBy,
+      sortOrder,
       storeId,
       businessId: req.businessId,
     });
@@ -45,6 +61,9 @@ exports.getPayments = async (req, res) => {
 
 exports.getPaymentById = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ success: false, message: 'Payment not found' });
+    }
     const Payment = require('../models/Payment');
     const Receipt = require('../models/Receipt');
     const payment = await Payment.findOne({
@@ -53,6 +72,7 @@ exports.getPaymentById = async (req, res) => {
     })
       .populate('storeId', 'name code address phone email')
       .populate('processedBy', 'firstName lastName email')
+      .populate('refundedBy', 'firstName lastName email')
       .populate('transactionId', 'transactionNumber totalAmount subtotal taxTotal status items createdAt')
       .lean();
 
@@ -205,11 +225,12 @@ exports.getPaymentStats = async (req, res) => {
   try {
     const { startDate, endDate, storeId: queryStoreId } = req.query;
     const isAllStores = String(queryStoreId || '').toLowerCase() === 'all';
-    const isOwnerOrAdmin = ['BUSINESS_OWNER', 'SUPER_ADMIN', 'ADMIN'].includes(req.user?.role) ||
-      req.user?.effectiveBusinessRole === 'BUSINESS_OWNER';
+    const isOwner = req.businessMembership
+      ? req.businessMembership.role === 'OWNER'
+      : ['BUSINESS_OWNER', 'SUPER_ADMIN'].includes(req.user?.effectiveBusinessRole || req.user?.role);
 
-    const storeId = isAllStores && isOwnerOrAdmin ? null : (queryStoreId && !isAllStores ? queryStoreId : req.activeStoreId);
-    if (!storeId && !(isAllStores && isOwnerOrAdmin)) {
+    const storeId = isAllStores && isOwner ? null : req.activeStoreId;
+    if (!storeId && !(isAllStores && isOwner)) {
       return res.status(400).json({
         success: false,
         message: 'Store context required. Select a store first.',

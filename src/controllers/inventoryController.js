@@ -6,7 +6,13 @@ const InventoryService = require('../services/inventoryService');
  */
 exports.getInventory = async (req, res) => {
   try {
-    const result = await InventoryService.getInventory(req.query, req.user);
+    const baseUser = req.user?.toObject ? req.user.toObject() : { ...req.user };
+    const ctxUser = {
+      ...baseUser,
+      businessId: req.businessId || baseUser.businessId || baseUser.currentBusinessId || null,
+      activeStoreId: req.activeStoreId || null,
+    };
+    const result = await InventoryService.getInventory(req.query, ctxUser);
 
     res.json({
       success: true,
@@ -252,7 +258,7 @@ exports.getInventoryByProduct = async (req, res) => {
 
     // ✅ FIX: Get storeId based on user role
         // ✅ Round 15/19: storeContext middleware resolved this for us.
-    const storeId = req.activeStoreId;
+    const storeId = req.query.storeId || req.activeStoreId;
     if (!storeId) {
       return res.status(400).json({
         success: false,
@@ -262,7 +268,8 @@ exports.getInventoryByProduct = async (req, res) => {
 
     const inventory = await InventoryService.getInventoryByProduct(
       productId,
-      storeId
+      storeId,
+      req.businessId || null
     );
 
     res.json({

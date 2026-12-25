@@ -32,6 +32,9 @@ const catalogueRoutes = require('./catalogueRoutes');
 const quotationRoutes = require('./quotationRoutes');
 const documentDesignRoutes = require('./documentDesignRoutes');
 const pricingRoutes = require('./pricingRoutes');
+const supportRoutes = require('./supportRoutes');
+const barcodeRoutes = require('./barcodeRoutes');
+const exportRoutes = require('./exportRoutes');
 
 
 // Mount routes
@@ -64,6 +67,9 @@ router.use('/v1/catalogues', catalogueRoutes);
 router.use('/v1/quotations', quotationRoutes);
 router.use('/v1/document-design', documentDesignRoutes);
 router.use('/pricing', pricingRoutes);
+router.use('/support', supportRoutes);
+router.use('/barcodes', barcodeRoutes);
+router.use('/exports', exportRoutes);
 
 
 router.post(

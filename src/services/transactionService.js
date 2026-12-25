@@ -722,6 +722,7 @@ class TransactionService extends BaseService {
       },
       ip,
       userAgent,
+      expectedBusinessId,
     );
 
     // Update transaction
@@ -1136,36 +1137,25 @@ class TransactionService extends BaseService {
       console.error("[validateQRAndGetAction] Error extracting store ID:", err);
     }
 
-    // ✅ FIX: Business Owners & Super Admins bypass single-store mismatch within their business
-    if (
-      isBusinessOwnerRole(user.role) ||
-      user.role === "SUPER_ADMIN" ||
-      user.effectiveBusinessRole === "BUSINESS_OWNER"
-    ) {
+    // ✅ Business Owners (same authority as Super Admin) bypass single-store mismatch within their OWN business.
+    // ADMIN and Managers are scoped strictly to their assigned / active store(s).
+    const effectiveRole = user.effectiveBusinessRole || user.role;
+    if (isBusinessOwnerRole(effectiveRole)) {
       console.log(
-        "[validateQRAndGetAction] Owner/Admin accessing transaction:",
+        "[validateQRAndGetAction] Business Owner accessing transaction:",
         transaction._id,
       );
     } else {
-      // Non-Super Admin users must belong to the same store
-      let userStoreId = null;
-      try {
-        userStoreId =
-          user.storeId?._id?.toString() ||
-          user.storeId?.toString() ||
-          user.storeId;
-      } catch (err) {
-        console.error(
-          "[validateQRAndGetAction] Error extracting user store ID:",
-          err,
-        );
-      }
+      const allowedStores = new Set();
+      const addStore = (s) => {
+        if (!s) return;
+        allowedStores.add(String(s._id || s));
+      };
+      addStore(user.activeStoreId);
+      addStore(user.storeId);
+      for (const s of user.assignedStores || []) addStore(s);
 
-      if (
-        !userStoreId ||
-        !transactionStoreId ||
-        userStoreId !== transactionStoreId
-      ) {
+      if (!transactionStoreId || !allowedStores.has(String(transactionStoreId))) {
         return {
           isValid: false,
           error: "Access denied to this transaction",
@@ -1335,10 +1325,9 @@ class TransactionService extends BaseService {
       filter.$or = [{ transactionNumber: rx }, { finalInvoiceNumber: rx }];
     }
 
-    const canSelectAnyStore =
-      isBusinessOwnerRole(user.role) ||
-      user.role === "ADMIN" ||
-      user.effectiveBusinessRole === "BUSINESS_OWNER";
+    // Only BUSINESS_OWNER (and legacy SUPER_ADMIN) can query across all stores in their business.
+    // ADMIN is a Store Administrator scoped strictly to their active/assigned store.
+    const canSelectAnyStore = isBusinessOwnerRole(user.effectiveBusinessRole || user.role);
 
     if (canSelectAnyStore) {
       if (storeId && String(storeId).toLowerCase() !== "all") {
@@ -1364,16 +1353,14 @@ class TransactionService extends BaseService {
         };
       }
 
-      // Role-based filtering
-      if (user.role === "SALES_ATTENDANT") {
-        // Sales attendants only see their own transactions
+      // Role-based filtering:
+      // - SALES_ATTENDANT holds `transaction:read:own` -> scoped to own sales only.
+      // - FINANCE_CASHIER & WAREHOUSE_STAFF hold `transaction:read:all` (store-scoped)
+      //   so they can see unpaid SALES_QR orders awaiting payment and paid PAYMENT_QR /
+      //   PARTIALLY_RELEASED orders awaiting release in their assigned store.
+      const effectiveRole = user.effectiveBusinessRole || user.role;
+      if (effectiveRole === "SALES_ATTENDANT") {
         filter.salesAttendantId = user._id;
-      }
-      if (user.role === "FINANCE_CASHIER") {
-        filter.financeAttendantId = user._id;
-      }
-      if (user.role === "WAREHOUSE_STAFF") {
-        filter.warehouseStaffId = user._id;
       }
     }
 

@@ -198,7 +198,14 @@ const quotationSchema = new mongoose.Schema(
     totalAmount: { type: Number, default: 0 },
     notes: String,
     termsAndConditions: String,
+    termsList: [{ type: String, trim: true }],
     paymentInstructions: String,
+    paymentAccountDetails: {
+      bankName: { type: String, trim: true },
+      accountName: { type: String, trim: true },
+      accountNumber: { type: String, trim: true },
+      paymentNote: { type: String, trim: true },
+    },
     selectedTemplateId: {
       type: String,
       trim: true,

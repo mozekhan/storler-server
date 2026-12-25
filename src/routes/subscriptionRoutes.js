@@ -16,5 +16,6 @@ router.get('/usage', subscriptionController.getUsage);
 
 router.get('/history', rbacMiddleware(['store:manage', 'accounting:read']), subscriptionPurchaseController.getHistory);
 router.post('/verify-purchase', rbacMiddleware(['store:manage', 'accounting:manage']), subscriptionPurchaseController.verifyPurchase);
+router.post('/switch-to-free', subscriptionController.switchToFree);
 
 module.exports = router;

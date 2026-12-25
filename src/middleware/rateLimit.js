@@ -135,6 +135,12 @@ const rateLimiters = {
     keyGenerator: (req) => `ip:${ipKeyGenerator(req.ip)}`
   }),
 
+  refresh: createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 60,
+    keyGenerator: (req) => `ip:${ipKeyGenerator(req.ip)}`
+  }),
+
   api: createRateLimiter({
     windowMs: 15 * 60 * 1000,
     max: 100

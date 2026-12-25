@@ -102,8 +102,41 @@ const userSchema = new mongoose.Schema(
       default: false,
     },
     twoFactorSecret: String,
+    emailVerified: {
+      type: Boolean,
+    },
+    emailVerifiedAt: Date,
+    emailVerificationTokenHash: {
+      type: String,
+      select: false,
+    },
+    emailVerificationExpiry: {
+      type: Date,
+      select: false,
+    },
+    emailVerificationSentAt: {
+      type: Date,
+      select: false,
+    },
+    pendingEmail: {
+      type: String,
+      lowercase: true,
+      trim: true,
+    },
     lastLogin: Date,
     refreshToken: String,
+    refreshTokens: {
+      type: [
+        {
+          tokenHash: { type: String, required: true },
+          deviceId: { type: String, default: '' },
+          createdAt: { type: Date, default: Date.now },
+          expiresAt: { type: Date },
+        },
+      ],
+      default: [],
+      select: false,
+    },
     resetPasswordToken: {
       type: String,
       select: false,
@@ -137,14 +170,14 @@ userSchema.methods.comparePassword = async function (candidatePassword) {
 };
 
 userSchema.methods.hasPermission = function (permission) {
-  if (this.role === "SUPER_ADMIN") return true;
+  if (this.role === "SUPER_ADMIN" || this.role === "BUSINESS_OWNER") return true;
 
   return (RolePermissions[this.role] || []).includes(permission);
 };
 
 // Check if user has access to a specific store
 userSchema.methods.hasStoreAccess = function (storeId) {
-  if (this.role === "SUPER_ADMIN") return true;
+  if (this.role === "SUPER_ADMIN" || this.role === "BUSINESS_OWNER") return true;
   if (this.storeId && this.storeId.toString() === storeId.toString())
     return true;
   if (
@@ -157,8 +190,8 @@ userSchema.methods.hasStoreAccess = function (storeId) {
 
 // Get all stores the user has access to
 userSchema.methods.getAccessibleStores = function () {
-  if (this.role === "SUPER_ADMIN") {
-    // Return all stores for super admin (will be populated by service)
+  if (this.role === "SUPER_ADMIN" || this.role === "BUSINESS_OWNER") {
+    // Return all stores for business owner / super admin (will be populated by service)
     return null; // Will be handled by service
   }
   const storeIds = [];

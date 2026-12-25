@@ -24,7 +24,7 @@ router.post(
 
 // Business / Store Pricing Settings
 router.get('/settings', rbacMiddleware([Permissions.PRICING_READ]), ctrl.getSettings);
-router.put('/settings', rbacMiddleware([Permissions.PRICING_UPDATE]), ctrl.updateSettings);
+router.put('/settings', requireFeature('customPricing'), rbacMiddleware([Permissions.PRICING_UPDATE]), ctrl.updateSettings);
 
 // Dynamic Price Lists
 router.get(
@@ -45,6 +45,7 @@ router.get(
 );
 router.put(
   '/products/:productId',
+  requireFeature('customPricing'),
   rbacMiddleware([Permissions.PRICING_UPDATE, Permissions.PRODUCT_UPDATE]),
   ctrl.saveProductPricing
 );

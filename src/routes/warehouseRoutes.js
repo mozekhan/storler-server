@@ -11,7 +11,8 @@ const { requireFeature } = require("../middleware/subscription");
 router.use(protect);
 router.use(tenantScope);
 router.use(storeContext);
-router.use(requireFeature("warehouseManagement"));
+// Warehouse release workflow is available across ALL subscription plans (FREE, BASIC, PRO, ENTERPRISE).
+// Strict RBAC (inventory:read / inventory:release / inventory:adjust) and tenant/store isolation remain enforced.
 
 
 router.get(

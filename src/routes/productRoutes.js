@@ -28,6 +28,12 @@ router.get(
   productController.getProductCategories,
 );
 
+router.post(
+  "/categories",
+  rbacMiddleware([Permissions.PRODUCT_CREATE, Permissions.PRODUCT_UPDATE]),
+  productController.createProductCategory,
+);
+
 router.get(
   "/",
   rbacMiddleware(["product:read"]),

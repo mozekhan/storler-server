@@ -83,7 +83,17 @@ class SubscriptionService {
     }
 
     const now = new Date();
-    if (subscription.currentPeriodEnd && now > subscription.currentPeriodEnd) {
+    const isFreePlan = String(subscription.planCode || subscription.planId?.code || '').toUpperCase() === 'FREE';
+
+    // FREE plans never expire — self-heal any legacy FREE record that drifted into PAST_DUE
+    if (isFreePlan) {
+      if (subscription.status !== 'ACTIVE' || subscription.currentPeriodEnd) {
+        subscription.status = 'ACTIVE';
+        subscription.currentPeriodEnd = null;
+        subscription.gracePeriodEnd = null;
+        await subscription.save().catch(() => {});
+      }
+    } else if (subscription.currentPeriodEnd && now > subscription.currentPeriodEnd) {
       // Automatically grant default grace period on first transition past period end
       let graceEnd = subscription.gracePeriodEnd;
       if (!graceEnd && DEFAULT_GRACE_PERIOD_DAYS > 0 && subscription.status !== 'PAST_DUE') {
@@ -268,7 +278,13 @@ class SubscriptionService {
     // Entity-count limits must always be computed live so stale monthly caches cannot bypass plan caps
     if (limitKey === 'staff') {
       const BusinessMembership = require('../models/BusinessMembership');
-      return BusinessMembership.countDocuments({ businessId, status: 'ACTIVE' });
+      // Exclude the Business OWNER from the staff quota so BASIC (limit: 3) allows 3 staff members.
+      // Include ACTIVE and pending INVITED memberships so invitations cannot bypass the plan cap.
+      return BusinessMembership.countDocuments({
+        businessId,
+        status: { $in: ['ACTIVE', 'INVITED'] },
+        role: { $ne: 'OWNER' },
+      });
     }
     if (limitKey === 'stores') {
       const Store = require('../models/Store');
@@ -399,6 +415,97 @@ class SubscriptionService {
       { businessId, periodStart },
       { $inc: { [`counters.${limitKey}`]: -by } },
     );
+  }
+
+  /**
+   * Explicitly switch a business to the FREE plan (never expires, preserves 100% of existing data).
+   * Intended as an explicit owner action when a paid plan expires (read-only mode) or when downgrading.
+   */
+  async switchToFreePlan(businessId, actorUser = null) {
+    if (!businessId) {
+      throw new AppError('Business context required', 400, 'BUSINESS_CONTEXT_MISSING');
+    }
+
+    const freePlan = await Plan.findOne({ code: 'FREE' });
+    const { getCanonicalPlanDef } = require('../config/planDefaults');
+    const canonicalFree = getCanonicalPlanDef('FREE');
+
+    const now = new Date();
+
+    // Cancel any existing non-FREE subscriptions cleanly without touching business data
+    await Subscription.updateMany(
+      {
+        businessId,
+        status: { $in: ['TRIAL', 'ACTIVE', 'PAST_DUE', 'EXPIRED'] },
+        planCode: { $ne: 'FREE' },
+      },
+      {
+        $set: {
+          status: 'CANCELLED',
+          autoRenew: false,
+          cancelledAt: now,
+          cancelReason: 'Owner switched to Free plan',
+        },
+      },
+    );
+
+    // Reuse or create an active never-expiring FREE subscription
+    let freeSub = await Subscription.findOne({
+      businessId,
+      planCode: 'FREE',
+    }).sort({ createdAt: -1 });
+
+    const snapshotFeatures = freePlan?.features || canonicalFree?.features || {};
+    const snapshotLimits = freePlan?.limits || canonicalFree?.limits || {};
+
+    if (freeSub) {
+      freeSub.planId = freePlan?._id || freeSub.planId;
+      freeSub.status = 'ACTIVE';
+      freeSub.provider = 'MANUAL';
+      freeSub.currentPeriodStart = now;
+      freeSub.currentPeriodEnd = null;
+      freeSub.gracePeriodEnd = null;
+      freeSub.autoRenew = false;
+      freeSub.cancelledAt = null;
+      freeSub.cancelReason = null;
+      freeSub.planSnapshot = { features: snapshotFeatures, limits: snapshotLimits };
+      await freeSub.save();
+    } else {
+      freeSub = await Subscription.create({
+        businessId,
+        planId: freePlan?._id || undefined,
+        planCode: 'FREE',
+        status: 'ACTIVE',
+        provider: 'MANUAL',
+        currentPeriodStart: now,
+        currentPeriodEnd: null,
+        gracePeriodEnd: null,
+        autoRenew: false,
+        planSnapshot: { features: snapshotFeatures, limits: snapshotLimits },
+      });
+    }
+
+    this.invalidateBusinessEntitlements(businessId);
+
+    // Audit log
+    try {
+      const AuditLog = require('../models/AuditLog');
+      await AuditLog.create({
+        businessId,
+        actorId: actorUser?._id || null,
+        actorRole: actorUser?.role || 'BUSINESS_OWNER',
+        action: 'UPDATE',
+        resourceType: 'Subscription',
+        resourceId: freeSub._id,
+        details: {
+          action: 'SWITCH_TO_FREE',
+          planCode: 'FREE',
+          dataPreserved: true,
+        },
+      });
+    } catch (_) {}
+
+    return this.resolveBusinessEntitlements(businessId, { bypassCache: true });
   }
 
   /**

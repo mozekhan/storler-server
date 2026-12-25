@@ -83,52 +83,64 @@ class ReceiptService extends BaseService {
       },
     );
 
-    // Get store & business data
+    // Get store & business data with strict per-field Store -> Business fallback
+    const { resolveReceiptIdentity, resolveEffectiveReceiptSettings } = require("./receiptFormatSpec");
     const store = populatedTransaction.storeId || {};
     const storeAddress = store.address || {};
-    let businessName =
-      populatedTransaction.businessId?.name ||
-      store.businessId?.name ||
-      "";
     const businessId =
       populatedTransaction.businessId?._id ||
       populatedTransaction.businessId ||
       store.businessId?._id ||
       store.businessId ||
       null;
-    if (!businessName && businessId) {
+
+    let businessDoc =
+      populatedTransaction.businessId && typeof populatedTransaction.businessId === "object" && populatedTransaction.businessId.name
+        ? populatedTransaction.businessId
+        : null;
+    if (!businessDoc && businessId) {
       try {
         const Business = require("../models/Business");
-        const biz = await Business.findById(businessId).select("name").lean();
-        if (biz?.name) businessName = biz.name;
+        businessDoc = await Business.findById(businessId)
+          .select("name logoUrl phone email website address registrationNumber currency settings documentBranding")
+          .lean();
       } catch {}
     }
+
+    const identity = resolveReceiptIdentity(businessDoc, store);
+    const effectiveSettings = resolveEffectiveReceiptSettings(businessDoc, store);
 
     const receiptData = {
       receiptType: type,
       generatedAt: new Date().toISOString(),
-      version: "1.0",
+      version: "2.0",
 
       business: {
         id: businessId,
-        name: businessName || "",
+        name: identity.business.name,
+        logoUrl: identity.business.logoUrl,
+        registrationNumber: identity.business.registrationNumber,
+        taxId: identity.business.taxId,
       },
 
       store: {
         id: store._id,
-        name: store.name || "Store",
-        businessName: businessName || "",
-        address: storeAddress.street || "",
+        name: identity.store.name,
+        code: identity.store.code,
+        businessName: identity.business.name,
+        address: identity.store.address,
         city: storeAddress.city || "",
         state: storeAddress.state || "",
         country: storeAddress.country || "",
         zipCode: storeAddress.zipCode || "",
-        phone: store.phone || "",
-        email: store.email || "",
+        phone: identity.store.phone,
+        email: identity.store.email,
         taxRate: store.taxRate || 0,
-        currency: populatedTransaction.currency || store.currency || "NGN",
-        receiptFooter: store.receiptFooter || "Thank you for your business!",
+        currency: populatedTransaction.currency || store.currency || businessDoc?.currency || "NGN",
+        receiptFooter: effectiveSettings.footerText,
       },
+
+      receiptSettings: effectiveSettings,
 
       pricingSummarySnapshot: populatedTransaction.pricingSummarySnapshot || null,
 
@@ -734,16 +746,17 @@ class ReceiptService extends BaseService {
    */
  
 async getReceiptById(id, user) {
+  const { buildCanonicalReceipt } = require("./receiptFormatSpec");
   const receipt = await Receipt.findById(id)
     .populate(
       "businessId",
-      "name logoUrl phone email website address registrationNumber currency settings",
+      "name logoUrl phone email website address registrationNumber currency settings documentBranding",
     )
-    .populate("storeId", "name code address phone email receiptFooter")
+    .populate("storeId", "name code address phone email receiptFooter receiptSettings currency")
     .populate({
       path: "transactionId",
       populate: [
-        { path: "items", select: "sku name quantity unitPrice discountAmount discountPercentage taxRate taxAmount totalPrice" },
+        { path: "items", select: "sku name quantity unitPrice discountAmount discountPercentage taxRate taxAmount totalPrice releasedQuantity" },
         { path: "salesAttendantId", select: "firstName lastName email" },
         { path: "financeAttendantId", select: "firstName lastName email" },
         { path: "warehouseStaffId", select: "firstName lastName email" },
@@ -758,7 +771,13 @@ async getReceiptById(id, user) {
   // Enforce fail-closed business + store tenant isolation across all roles
   assertTenantAccess(receipt, user);
 
-  return receipt;
+  // Attach unified canonical payload with per-field Store -> Business fallback & effective settings
+  const obj = receipt.toObject ? receipt.toObject() : { ...receipt };
+  obj.canonicalReceipt = buildCanonicalReceipt(obj, {
+    business: obj.businessId,
+    store: obj.storeId,
+  });
+  return obj;
 }
 
   /**

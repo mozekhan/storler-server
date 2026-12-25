@@ -106,26 +106,30 @@ class UserService extends BaseService {
       firstName, lastName, email, password, phone, role, storeId,
     } = data;
 
+    const callerRole = requestingUser.effectiveBusinessRole || requestingUser.role;
+    const isOwner = callerRole === 'BUSINESS_OWNER' || callerRole === 'SUPER_ADMIN';
+    const isTargetOwner = role === 'BUSINESS_OWNER' || role === 'SUPER_ADMIN';
+
     // Enforce role hierarchy — cannot create someone above your own level
-    if (requestingUser.role !== 'SUPER_ADMIN' && !canCreateRole(requestingUser.role, role)) {
+    if (!isOwner && !canCreateRole(callerRole, role)) {
       throw new AppError(`You cannot create a user with role "${role}"`, 403);
     }
 
-    if (role === 'SUPER_ADMIN' && requestingUser.role !== 'SUPER_ADMIN') {
-      throw new AppError('Only a Super Admin can create another Super Admin', 403);
+    if (isTargetOwner && !isOwner) {
+      throw new AppError('Only a Business Owner can create another Business Owner', 403);
     }
 
     const existing = await User.findOne({ email: email.toLowerCase() });
     if (existing) throw new AppError('A user with this email already exists', 409);
 
     const targetStoreId =
-      role === 'SUPER_ADMIN'
+      isTargetOwner
         ? null
-        : storeId || (requestingUser.role !== 'SUPER_ADMIN'
-            ? requestingUser.storeId?._id || requestingUser.storeId
+        : storeId || (!isOwner
+            ? requestingUser.activeStoreId || requestingUser.storeId?._id || requestingUser.storeId
             : null);
 
-    if (role !== 'SUPER_ADMIN' && !targetStoreId) {
+    if (!isTargetOwner && !targetStoreId) {
       throw new AppError('A store is required for this role', 400);
     }
 
@@ -188,14 +192,16 @@ class UserService extends BaseService {
     }
 
     // Enforce role hierarchy on role changes
+    const callerRole = requestingUser.effectiveBusinessRole || requestingUser.role;
+    const isOwner = callerRole === 'BUSINESS_OWNER' || callerRole === 'SUPER_ADMIN';
     if (data.role && data.role !== user.role) {
-      if (requestingUser.role !== 'SUPER_ADMIN') {
-        if (!canCreateRole(requestingUser.role, data.role)) {
+      if (!isOwner) {
+        if (!canCreateRole(callerRole, data.role)) {
           throw new AppError(`You cannot assign role "${data.role}"`, 403);
         }
-        // Cannot promote to SUPER_ADMIN
-        if (data.role === 'SUPER_ADMIN') {
-          throw new AppError('Only a Super Admin can create another Super Admin', 403);
+        // Cannot promote to BUSINESS_OWNER or SUPER_ADMIN
+        if (data.role === 'SUPER_ADMIN' || data.role === 'BUSINESS_OWNER') {
+          throw new AppError('Only a Business Owner can assign Business Owner role', 403);
         }
       }
     }
@@ -237,13 +243,16 @@ class UserService extends BaseService {
     const user = await User.findById(id);
     if (!user) throw new AppError('User not found', 404);
 
-    if (requestingUser.role !== 'SUPER_ADMIN') {
-      const reqStoreId = requestingUser.storeId?._id || requestingUser.storeId;
+    const callerRole = requestingUser.effectiveBusinessRole || requestingUser.role;
+    const isOwner = callerRole === 'BUSINESS_OWNER' || callerRole === 'SUPER_ADMIN';
+
+    if (!isOwner) {
+      const reqStoreId = requestingUser.activeStoreId || requestingUser.storeId?._id || requestingUser.storeId;
       const targetStoreId = user.storeId?._id || user.storeId;
       if (String(reqStoreId) !== String(targetStoreId)) {
         throw new AppError('Access denied', 403);
       }
-      if (user.role === 'SUPER_ADMIN' || user.role === 'ADMIN') {
+      if (user.role === 'SUPER_ADMIN' || user.role === 'BUSINESS_OWNER' || user.role === 'ADMIN') {
         throw new AppError('You cannot deactivate this user', 403);
       }
     }

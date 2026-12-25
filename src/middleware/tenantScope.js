@@ -121,23 +121,23 @@ module.exports = async function tenantScope(req, res, next) {
     req.business = business;
     req.businessMembership = membership;
 
-    // Effective role & permissions scoped strictly to this verified business membership
+    // Effective role & permissions scoped strictly to this verified business membership.
+    // Never inherit global BUSINESS_OWNER permissions when the user is a non-owner staff member here.
     const effectiveRole =
       membership.role === 'OWNER'
         ? Roles.BUSINESS_OWNER
         : membership.legacyRole ||
           (membership.role === 'ADMIN' ? Roles.ADMIN : req.user.role);
 
-    const rolePerms = RolePermissions[effectiveRole] || RolePermissions[req.user.role] || [];
-    const ownerPerms = isBusinessOwnerRole(req.user.role) || membership.role === 'OWNER'
-      ? RolePermissions[Roles.BUSINESS_OWNER] || []
-      : [];
+    const rolePerms = RolePermissions[effectiveRole] || [];
+    const ownerPerms =
+      membership.role === 'OWNER' ? RolePermissions[Roles.BUSINESS_OWNER] || [] : [];
     const customPerms = Array.isArray(membership.permissions) ? membership.permissions : [];
 
     req.user.businessId = business._id;
     req.user.effectiveBusinessRole = effectiveRole;
     req.user.permissions = Array.from(
-      new Set([...(req.user.permissions || []), ...rolePerms, ...ownerPerms, ...customPerms]),
+      new Set([...rolePerms, ...ownerPerms, ...customPerms]),
     );
 
     return enforceReadOnlyWhenExpired(req, res, next);

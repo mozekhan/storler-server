@@ -362,8 +362,10 @@ class WarehouseService extends BaseService {
     }
     const filter = { businessId: bizId };
 
-    if (user.role !== 'SUPER_ADMIN' && user.role !== 'BUSINESS_OWNER' && user.role !== 'ADMIN') {
-      filter.storeId = user.activeStoreId || user.storeId;
+    const effectiveRole = user.effectiveBusinessRole || user.role;
+    const isOwner = effectiveRole === 'SUPER_ADMIN' || effectiveRole === 'BUSINESS_OWNER';
+    if (!isOwner) {
+      filter.storeId = user.activeStoreId || user.storeId?._id || user.storeId;
     }
 
     // Only warehouse-related statuses
@@ -417,13 +419,24 @@ class WarehouseService extends BaseService {
    * Get inventory item details for warehouse
    */
   async getWarehouseInventoryItem(productId, storeId, user) {
-    if (user.role !== 'SUPER_ADMIN' &&
-        user.role !== 'ADMIN' &&
-        storeId?.toString() !== user.storeId?.toString()) {
-      throw new AppError('Access denied', 403);
+    const effectiveRole = user.effectiveBusinessRole || user.role;
+    const isOwner = effectiveRole === 'SUPER_ADMIN' || effectiveRole === 'BUSINESS_OWNER';
+    const bizId = user.businessId || user.currentBusinessId;
+
+    if (!isOwner) {
+      const allowedStores = new Set();
+      if (user.activeStoreId) allowedStores.add(String(user.activeStoreId._id || user.activeStoreId));
+      if (user.storeId) allowedStores.add(String(user.storeId._id || user.storeId));
+      for (const s of user.assignedStores || []) allowedStores.add(String(s._id || s));
+      if (!storeId || !allowedStores.has(String(storeId))) {
+        throw new AppError('Access denied', 403);
+      }
     }
 
-    const inventory = await Inventory.findOne({ productId, storeId })
+    const invQuery = { productId, storeId };
+    if (bizId) invQuery.businessId = bizId;
+
+    const inventory = await Inventory.findOne(invQuery)
       .populate('productId');
 
     if (!inventory) {

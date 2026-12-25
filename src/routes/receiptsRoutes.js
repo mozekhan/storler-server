@@ -20,6 +20,18 @@ router.get(
   receiptController.getReceipts,
 );
 
+// Receipt settings (synced across Business & active Store)
+router.get(
+  "/settings",
+  rbacMiddleware(["transaction:read:own", "transaction:read:all"]),
+  receiptController.getReceiptSettings,
+);
+router.put(
+  "/settings",
+  rbacMiddleware(["store:manage"]),
+  receiptController.updateReceiptSettings,
+);
+
 // Get receipt by ID
 router.get(
   "/:id",

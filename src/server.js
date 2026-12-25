@@ -105,69 +105,138 @@ const notificationWorkerHandle = startNotificationWorker({ intervalMs: 30000 });
 const routes = require('./routes');
 app.use('/api', routes);
 
-// WebSocket events with JWT authentication for personal, business, store & platform rooms
-const jwt = require('jsonwebtoken');
-io.on('connection', (socket) => {
-  const token =
-    socket.handshake?.auth?.token ||
-    (socket.handshake?.headers?.authorization || '').replace(/^Bearer\s+/i, '');
+// Safe fallback redirect if an email verification link hits the API host directly
+app.get('/verify-email', (req, res) => {
+  const { getNotificationConfig } = require('./config/notificationConfig');
+  const cfg = getNotificationConfig();
+  const token = String(req.query?.token || '').trim();
+  const rawSource = String(req.query?.source || 'public').trim().toLowerCase();
+  const safeSource = ['public', 'enterprise', 'mobile'].includes(rawSource) ? rawSource : 'public';
+  const targetBase =
+    safeSource === 'enterprise'
+      ? (process.env.ENTERPRISE_WEB_URL || process.env.ENTERPRISE_PORTAL_URL || cfg.appPublicUrl).replace(/\/+$/, '')
+      : cfg.appPublicUrl;
+  const qs = token
+    ? `?token=${encodeURIComponent(token)}&source=${encodeURIComponent(safeSource)}`
+    : '';
+  return res.redirect(302, `${targetBase}/verify-email${qs}`);
+});
 
-  if (token) {
-    try {
-      const decoded = jwt.verify(token, process.env.JWT_SECRET);
-      if (decoded?.userId) {
-        socket.data.userId = String(decoded.userId);
-        socket.join(`user-${decoded.userId}`);
-      }
-      if (decoded?.businessId) {
-        socket.join(`business-${decoded.businessId}`);
-      }
-    } catch (_) {
-      // Check Platform Admin JWT secret strictly (never fall back to business JWT_SECRET)
-      if (process.env.PLATFORM_JWT_SECRET) {
-        try {
-          const pDecoded = jwt.verify(token, process.env.PLATFORM_JWT_SECRET);
-          if (pDecoded?.scope === 'platform' && (pDecoded?.adminId || pDecoded?.id)) {
-            socket.data.adminId = String(pDecoded.adminId || pDecoded.id);
-            socket.join('platform-admins');
-          }
-        } catch (_ignored) {}
-      }
+// WebSocket events with mandatory JWT handshake auth & strict room isolation
+const {
+  authenticateSocketToken,
+  authorizeStoreJoin,
+  authorizeSupportTicketJoin,
+} = require('./services/socketAuthService');
+
+io.use(async (socket, next) => {
+  try {
+    const token =
+      socket.handshake?.auth?.token ||
+      (socket.handshake?.headers?.authorization || '').replace(/^Bearer\s+/i, '');
+    const authResult = await authenticateSocketToken(token);
+    if (!authResult.ok) {
+      return next(new Error(authResult.reason || 'UNAUTHORIZED'));
+    }
+    socket.data = authResult;
+    return next();
+  } catch (_) {
+    return next(new Error('AUTH_ERROR'));
+  }
+});
+
+io.on('connection', (socket) => {
+  const ctx = socket.data || {};
+
+  if (ctx.type === 'BUSINESS_USER' && ctx.userId) {
+    socket.join(`user-${ctx.userId}`);
+  } else if (ctx.type === 'PLATFORM_ADMIN' && ctx.adminId) {
+    socket.join('platform-admins');
+    socket.join(`platform-admin-${ctx.adminId}`);
+    if (ctx.canManageSupport) {
+      socket.join('platform-support');
     }
   }
 
-  socket.on('join-store', async (storeId) => {
-    if (!storeId || !socket.data.userId) return;
+  socket.on('join-store', async (storeId, ack) => {
+    if (ctx.type !== 'BUSINESS_USER' || !ctx.userId) {
+      if (typeof ack === 'function') ack({ ok: false, error: 'FORBIDDEN' });
+      return;
+    }
     try {
-      const Store = require('./models/Store');
-      const BusinessMembership = require('./models/BusinessMembership');
-      const store = await Store.findById(storeId).select('businessId').lean();
-      if (!store) return;
-      const member = await BusinessMembership.findOne({
-        businessId: store.businessId,
-        userId: socket.data.userId,
-        status: 'ACTIVE',
-      }).lean();
-      if (member) {
-        socket.join(`store-${storeId}`);
-        socket.join(`business-${store.businessId}`);
+      const check = await authorizeStoreJoin({
+        userId: ctx.userId,
+        storeId,
+        userStoreId: ctx.storeId,
+        assignedStores: ctx.assignedStores,
+      });
+      if (!check.allowed) {
+        if (typeof ack === 'function') ack({ ok: false, error: check.reason });
+        return;
       }
-    } catch (_) {}
+      socket.join(`store-${check.storeId}`);
+      socket.join(`business-${check.businessId}`);
+      if (typeof ack === 'function') ack({ ok: true });
+    } catch (_) {
+      if (typeof ack === 'function') ack({ ok: false, error: 'ERROR' });
+    }
   });
 
-  socket.on('join-business', async (businessId) => {
-    if (!businessId || !socket.data.userId) return;
+  socket.on('join-business', async (businessId, ack) => {
+    if (ctx.type !== 'BUSINESS_USER' || !ctx.userId || !businessId) {
+      if (typeof ack === 'function') ack({ ok: false, error: 'FORBIDDEN' });
+      return;
+    }
     try {
       const BusinessMembership = require('./models/BusinessMembership');
       const member = await BusinessMembership.findOne({
         businessId,
-        userId: socket.data.userId,
+        userId: ctx.userId,
         status: 'ACTIVE',
       }).lean();
       if (member) {
         socket.join(`business-${businessId}`);
+        if (typeof ack === 'function') ack({ ok: true });
+      } else if (typeof ack === 'function') {
+        ack({ ok: false, error: 'BUSINESS_ACCESS_DENIED' });
       }
-    } catch (_) {}
+    } catch (_) {
+      if (typeof ack === 'function') ack({ ok: false, error: 'ERROR' });
+    }
+  });
+
+  // Strict per-conversation private support rooms
+  socket.on('support:join-ticket', async (ticketId, ack) => {
+    try {
+      const check = await authorizeSupportTicketJoin({ socketData: ctx, ticketId });
+      if (!check.allowed) {
+        if (typeof ack === 'function') ack({ ok: false, error: 'ACCESS_DENIED' });
+        return;
+      }
+      socket.join(check.room);
+      if (typeof ack === 'function') ack({ ok: true, room: check.room });
+    } catch (_) {
+      if (typeof ack === 'function') ack({ ok: false, error: 'ERROR' });
+    }
+  });
+
+  socket.on('support:leave-ticket', (ticketId) => {
+    if (ticketId) {
+      socket.leave(`support:ticket:${String(ticketId)}`);
+    }
+  });
+
+  // Cleanly leave scoped rooms when user switches business/store
+  socket.on('switch-context', () => {
+    for (const room of socket.rooms) {
+      if (
+        room.startsWith('store-') ||
+        room.startsWith('business-') ||
+        room.startsWith('support:ticket:')
+      ) {
+        socket.leave(room);
+      }
+    }
   });
 
   socket.on('disconnect', () => {});

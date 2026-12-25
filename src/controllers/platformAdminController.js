@@ -1,9 +1,22 @@
 // controllers/platformAdminController.js
+const crypto = require('crypto');
 const PlatformAdmin = require('../models/PlatformAdmin');
 const PlatformJWTService = require('../config/platformJwt');
 const AuditLog = require('../models/AuditLog');
 const { AppError } = require('../middleware/errorHandler');
 const TOTPService = require('../services/totpService');
+const {
+  setPlatformAuthCookies,
+  clearPlatformAuthCookies,
+  ensureDeviceIdCookie,
+} = require('../utils/authCookies');
+const LoginSecurityService = require('../services/loginSecurityService');
+
+function hashPlatformRefreshToken(token) {
+  return crypto.createHash('sha256').update(String(token || '')).digest('hex');
+}
+const MAX_PLATFORM_REFRESH_TOKENS = 10;
+const PLATFORM_REFRESH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
  * POST /api/platform/admin/login
@@ -16,7 +29,7 @@ exports.login = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Email and password required' });
     }
 
-    const admin = await PlatformAdmin.findOne({ email: email.toLowerCase() }).select('+password');
+    const admin = await PlatformAdmin.findOne({ email: email.toLowerCase() }).select('+password +refreshTokens');
     if (!admin) {
       return res.status(401).json({ success: false, message: 'Invalid credentials' });
     }
@@ -95,9 +108,26 @@ exports.login = async (req, res) => {
       admin.permissions,
     );
     const refreshToken = PlatformJWTService.generateRefreshToken(admin._id);
+    const deviceId = ensureDeviceIdCookie(req, res);
+    const previousLastLogin = admin.lastLogin || null;
+    const now = new Date();
 
+    const activeTokens = Array.isArray(admin.refreshTokens)
+      ? admin.refreshTokens.filter((t) => !t.expiresAt || new Date(t.expiresAt) > now)
+      : [];
+    const filteredTokens = deviceId
+      ? activeTokens.filter((t) => t.deviceId !== deviceId)
+      : activeTokens;
+    filteredTokens.push({
+      tokenHash: hashPlatformRefreshToken(refreshToken),
+      deviceId,
+      createdAt: now,
+      expiresAt: new Date(now.getTime() + PLATFORM_REFRESH_TTL_MS),
+    });
+
+    admin.refreshTokens = filteredTokens.slice(-MAX_PLATFORM_REFRESH_TOKENS);
     admin.refreshToken = refreshToken;
-    admin.lastLogin = new Date();
+    admin.lastLogin = now;
     await admin.save();
 
     await AuditLog.create({
@@ -116,20 +146,15 @@ exports.login = async (req, res) => {
       },
     }).catch(() => {});
 
-    res.cookie('platformAccessToken', accessToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
-      maxAge: 30 * 60 * 1000,
-      path: '/',
-    });
-    res.cookie('platformRefreshToken', refreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-      path: '/',
-    });
+    setPlatformAuthCookies(res, accessToken, refreshToken);
+
+    LoginSecurityService.evaluateAndNotifyLogin({
+      user: admin,
+      accountType: 'PLATFORM_ADMIN',
+      req,
+      deviceId,
+      previousLastLogin,
+    }).catch(() => {});
 
     res.json({
       success: true,
@@ -161,8 +186,20 @@ exports.refresh = async (req, res) => {
     }
 
     const decoded = PlatformJWTService.verifyRefreshToken(refreshToken);
-    const admin = await PlatformAdmin.findById(decoded.adminId);
-    if (!admin || admin.refreshToken !== refreshToken || !admin.isActive) {
+    const admin = await PlatformAdmin.findById(decoded.adminId).select('+refreshTokens');
+    if (!admin || !admin.isActive) {
+      return res.status(401).json({ success: false, message: 'Invalid refresh token' });
+    }
+
+    const tokenHash = hashPlatformRefreshToken(refreshToken);
+    const now = new Date();
+    const activeTokens = Array.isArray(admin.refreshTokens)
+      ? admin.refreshTokens.filter((t) => !t.expiresAt || new Date(t.expiresAt) > now)
+      : [];
+    const matchedIdx = activeTokens.findIndex((t) => t.tokenHash === tokenHash);
+    const matchesLegacy = admin.refreshToken && admin.refreshToken === refreshToken;
+
+    if (matchedIdx === -1 && !matchesLegacy) {
       return res.status(401).json({ success: false, message: 'Invalid refresh token' });
     }
 
@@ -172,24 +209,23 @@ exports.refresh = async (req, res) => {
       admin.permissions,
     );
     const newRefreshToken = PlatformJWTService.generateRefreshToken(admin._id);
+    const deviceId = String(req.headers['x-device-id'] || req.cookies?.storler_device_id || '').trim();
 
+    if (matchedIdx !== -1) {
+      activeTokens.splice(matchedIdx, 1);
+    }
+    activeTokens.push({
+      tokenHash: hashPlatformRefreshToken(newRefreshToken),
+      deviceId,
+      createdAt: now,
+      expiresAt: new Date(now.getTime() + PLATFORM_REFRESH_TTL_MS),
+    });
+
+    admin.refreshTokens = activeTokens.slice(-MAX_PLATFORM_REFRESH_TOKENS);
     admin.refreshToken = newRefreshToken;
     await admin.save();
 
-    res.cookie('platformAccessToken', accessToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
-      maxAge: 30 * 60 * 1000,
-      path: '/',
-    });
-    res.cookie('platformRefreshToken', newRefreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-      path: '/',
-    });
+    setPlatformAuthCookies(res, accessToken, newRefreshToken);
 
     res.json({ success: true, data: { accessToken } });
   } catch (error) {
@@ -202,13 +238,21 @@ exports.refresh = async (req, res) => {
  */
 exports.logout = async (req, res) => {
   try {
+    const refreshToken = req.cookies?.platformRefreshToken || req.body?.refreshToken;
     if (req.platformAdmin) {
-      await PlatformAdmin.findByIdAndUpdate(req.platformAdmin._id, {
-        $unset: { refreshToken: 1 },
-      });
+      const admin = await PlatformAdmin.findById(req.platformAdmin._id).select('+refreshTokens');
+      if (admin) {
+        if (refreshToken && Array.isArray(admin.refreshTokens)) {
+          const targetHash = hashPlatformRefreshToken(refreshToken);
+          admin.refreshTokens = admin.refreshTokens.filter((t) => t.tokenHash !== targetHash);
+        }
+        if (!refreshToken || admin.refreshToken === refreshToken) {
+          admin.refreshToken = undefined;
+        }
+        await admin.save();
+      }
     }
-    res.clearCookie('platformAccessToken', { path: '/' });
-    res.clearCookie('platformRefreshToken', { path: '/' });
+    clearPlatformAuthCookies(res);
     res.json({ success: true, message: 'Logged out' });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });

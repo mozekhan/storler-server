@@ -184,6 +184,8 @@ class PricingManagementService {
       ipAddress: ip,
     });
 
+    this._broadcastPricingUpdate(businessId, null, 'PRICE_LIST', { priceListId: pl._id });
+
     return pl;
   }
 
@@ -226,6 +228,8 @@ class PricingManagementService {
       ipAddress: ip,
     });
 
+    this._broadcastPricingUpdate(businessId, null, 'PRICE_LIST', { priceListId: pl._id });
+
     return pl;
   }
 
@@ -245,6 +249,8 @@ class PricingManagementService {
       summary: `${pl.isActive ? 'Activated' : 'Deactivated'} price list "${pl.name}"`,
       ipAddress: ip,
     });
+
+    this._broadcastPricingUpdate(businessId, null, 'PRICE_LIST', { priceListId: pl._id });
 
     return pl;
   }
@@ -767,16 +773,19 @@ class PricingManagementService {
     const userIds = memberships.map((m) => m.userId).filter((id) => String(id) !== String(requester._id));
     if (userIds.length === 0) return;
 
-    const docs = userIds.map((uid) => ({
+    const NotificationEngineService = require('./notificationEngineService');
+    await NotificationEngineService.emitEvent({
+      eventType: 'PRICE_OVERRIDE_REQUESTED',
       businessId,
       storeId,
-      userId: uid,
-      type: 'SYSTEM',
+      actorId: requester._id,
+      recipientUserIds: userIds,
       title: 'Price Override Approval Needed',
       message: `${requester.firstName || 'Staff'} requested a price override (${approval.currency} ${approval.totalDiscountAmount} discount). Reason: ${approval.reason}`,
-      metadata: { approvalId: approval._id, contextType: approval.contextType },
-    }));
-    await Notification.insertMany(docs).catch(() => {});
+      entityType: 'PricingApproval',
+      entityId: approval._id,
+      data: { approvalId: String(approval._id), contextType: approval.contextType },
+    }).catch(() => {});
   }
 
   async listApprovals(businessId, { storeId, status, page = 1, limit = 20 } = {}) {
@@ -849,6 +858,22 @@ class PricingManagementService {
       approvalId: approval._id,
       ipAddress: ip,
     });
+
+    if (approval.requestedBy) {
+      const NotificationEngineService = require('./notificationEngineService');
+      NotificationEngineService.emitEvent({
+        eventType: 'PRICE_OVERRIDE_DECIDED',
+        businessId,
+        storeId: approval.storeId,
+        actorId: user._id,
+        recipientUserIds: [approval.requestedBy],
+        title: 'Price Override Approved',
+        message: `Your price override request (${approval.currency} ${approval.totalDiscountAmount} discount) was approved.`,
+        entityType: 'PricingApproval',
+        entityId: approval._id,
+        data: { approvalId: String(approval._id), status: 'APPROVED' },
+      }).catch(() => {});
+    }
 
     return approval;
   }

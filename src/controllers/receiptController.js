@@ -19,13 +19,11 @@ exports.getReceipts = async (req, res) => {
     } = req.query;
 
     const isAllStores = String(storeId || '').toLowerCase() === 'all';
-    const isOwnerOrAdmin =
-      req.user.role === "BUSINESS_OWNER" ||
-      req.user.role === "SUPER_ADMIN" ||
-      req.user.role === "ADMIN" ||
-      req.user.effectiveBusinessRole === "BUSINESS_OWNER";
+    const isOwner = req.businessMembership
+      ? req.businessMembership.role === "OWNER"
+      : ["BUSINESS_OWNER", "SUPER_ADMIN"].includes(req.user.effectiveBusinessRole || req.user.role);
 
-    const targetStoreId = isOwnerOrAdmin
+    const targetStoreId = isOwner
       ? (isAllStores ? undefined : (storeId || req.activeStoreId))
       : req.activeStoreId;
     // req.user.storeId;
@@ -183,20 +181,161 @@ exports.markReceiptPrinted = async (req, res) => {
 };
 
 /**
- * Download receipt
+ * Get effective receipt settings (Business defaults merged with active Store overrides)
+ * GET /api/receipts/settings
+ */
+exports.getReceiptSettings = async (req, res) => {
+  try {
+    const Business = require('../models/Business');
+    const Store = require('../models/Store');
+    const { resolveEffectiveReceiptSettings } = require('../services/receiptFormatSpec');
+
+    const targetStoreId = req.query.storeId || req.activeStoreId || null;
+    const [business, store] = await Promise.all([
+      Business.findById(req.businessId).select('name settings').lean(),
+      targetStoreId
+        ? Store.findOne({ _id: targetStoreId, businessId: req.businessId })
+            .select('name code receiptFooter receiptSettings')
+            .lean()
+        : Promise.resolve(null),
+    ]);
+
+    const effective = resolveEffectiveReceiptSettings(business, store);
+    res.json({
+      success: true,
+      data: {
+        effective,
+        business: {
+          receiptFooter: business?.settings?.receiptFooter || 'Thank you for your business!',
+          ...(business?.settings?.receiptSettings || {}),
+        },
+        store: store
+          ? {
+              storeId: store._id,
+              storeName: store.name,
+              receiptFooter: store.receiptFooter || '',
+              ...(store.receiptSettings || {}),
+            }
+          : null,
+      },
+    });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+/**
+ * Update receipt settings on Business (scope='business') or active Store (scope='store')
+ * PUT /api/receipts/settings
+ */
+exports.updateReceiptSettings = async (req, res) => {
+  try {
+    const Business = require('../models/Business');
+    const Store = require('../models/Store');
+    const { normalizePaperSize, resolveEffectiveReceiptSettings } = require('../services/receiptFormatSpec');
+
+    const {
+      scope = 'store',
+      storeId: bodyStoreId,
+      paperSize,
+      showLogo,
+      showQrCode,
+      showCustomerDetails,
+      showTaxBreakdown,
+      showDiscounts,
+      receiptFooter,
+      footerText,
+    } = req.body || {};
+
+    const cleanSettings = {};
+    if (paperSize !== undefined) cleanSettings.paperSize = normalizePaperSize(paperSize, '80mm');
+    if (typeof showLogo === 'boolean') cleanSettings.showLogo = showLogo;
+    if (typeof showQrCode === 'boolean') cleanSettings.showQrCode = showQrCode;
+    if (typeof showCustomerDetails === 'boolean') cleanSettings.showCustomerDetails = showCustomerDetails;
+    if (typeof showTaxBreakdown === 'boolean') cleanSettings.showTaxBreakdown = showTaxBreakdown;
+    if (typeof showDiscounts === 'boolean') cleanSettings.showDiscounts = showDiscounts;
+
+    const footerVal = receiptFooter !== undefined ? receiptFooter : footerText;
+    const targetStoreId = bodyStoreId || req.activeStoreId || null;
+
+    let business = await Business.findById(req.businessId);
+    let store = targetStoreId
+      ? await Store.findOne({ _id: targetStoreId, businessId: req.businessId })
+      : null;
+
+    if (scope === 'business' || !store) {
+      if (!business) {
+        return res.status(404).json({ success: false, message: 'Business not found' });
+      }
+      business.settings = business.settings || {};
+      business.settings.receiptSettings = {
+        ...(business.settings.receiptSettings || {}),
+        ...cleanSettings,
+      };
+      if (footerVal !== undefined) {
+        business.settings.receiptFooter = String(footerVal || '').trim().slice(0, 300);
+      }
+      business.markModified('settings');
+      await business.save();
+    } else {
+      store.receiptSettings = {
+        ...(store.receiptSettings || {}),
+        ...cleanSettings,
+      };
+      if (footerVal !== undefined) {
+        store.receiptFooter = String(footerVal || '').trim().slice(0, 300);
+      }
+      store.markModified('receiptSettings');
+      await store.save();
+    }
+
+    const effective = resolveEffectiveReceiptSettings(
+      business?.toObject ? business.toObject() : business,
+      store?.toObject ? store.toObject() : store,
+    );
+
+    res.json({
+      success: true,
+      data: { effective },
+      message: 'Receipt settings updated',
+    });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+/**
+ * Download receipt as a real PDF in the selected paper format (58mm | 80mm | A4)
+ * GET /api/receipts/:id/download?paperSize=58mm|80mm|A4
  */
 exports.downloadReceipt = async (req, res) => {
   try {
+    const ReceiptPdfService = require('../services/receiptPdfService');
     const receipt = await ReceiptService.getReceiptById(req.params.id, req.user);
+    const requestedSize = req.query.paperSize || req.query.size || null;
 
-    if (!receipt.filePath) {
-      return res.status(404).json({
-        success: false,
-        message: 'Receipt file not found',
-      });
-    }
+    const { buffer, canonical, paperSize } = await ReceiptPdfService.generatePdfBuffer(receipt, {
+      business: receipt.businessId,
+      store: receipt.storeId,
+      paperSize: requestedSize,
+    });
 
-    res.download(receipt.filePath);
+    const safeName = String(canonical.receiptNumber || receipt.receiptNumber || 'receipt')
+      .replace(/[^a-zA-Z0-9_-]/g, '_');
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `${req.query.inline === 'true' ? 'inline' : 'attachment'}; filename="${safeName}-${paperSize}.pdf"`,
+    );
+    res.setHeader('Content-Length', String(buffer.length));
+    res.send(buffer);
   } catch (error) {
     res.status(error.statusCode || 500).json({
       success: false,

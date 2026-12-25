@@ -41,11 +41,11 @@ class ProductFieldConfigService extends BaseService {
   }
 
   async updateConfig(businessId, entity, fields, userId, ip, userAgent) {
-    // Validate all field definitions
+    // Validate all field definitions (allow camelCase system keys like unitPrice, costPrice, taxRate as well as snake_case custom keys)
     const validated = fields.map((f, idx) => {
-      if (!f.key || !/^[a-z][a-z0-9_]*$/.test(f.key)) {
+      if (!f.key || !/^[a-z][a-zA-Z0-9_]*$/.test(f.key)) {
         throw new AppError(
-          `Invalid field key "${f.key}". Use lowercase letters, numbers, and underscores.`,
+          `Invalid field key "${f.key}". Start with a lowercase letter and use only letters, numbers, and underscores.`,
           400,
         );
       }
@@ -136,10 +136,14 @@ class ProductFieldConfigService extends BaseService {
       for (const key of deletedKeys) {
         update[`${targetMap}.${key}__archived`] = `$${targetMap}.${key}`;
       }
-      await Product.updateMany({ businessId }, [
-        { $set: update },
-        ...deletedKeys.map((key) => ({ $unset: `${targetMap}.${key}` })),
-      ]);
+      await Product.updateMany(
+        { businessId },
+        [
+          { $set: update },
+          ...deletedKeys.map((key) => ({ $unset: `${targetMap}.${key}` })),
+        ],
+        { updatePipeline: true },
+      );
     }
 
     existing.fields = validated;
@@ -178,12 +182,12 @@ class ProductFieldConfigService extends BaseService {
     // Validate custom product fields
     for (const field of productConfig.fields) {
       if (field.visible === false) continue;
+      // Check customFields first, then always fall back to top-level payload[field.key]
+      // (so core fields like category, sku, name, description validate even if isSystem flag was edited/omitted).
       let value =
-        payload.customFields?.[field.key] !== undefined
+        payload.customFields?.[field.key] !== undefined && payload.customFields?.[field.key] !== ''
           ? payload.customFields[field.key]
-          : field.isSystem
-            ? payload[field.key]
-            : undefined;
+          : payload[field.key];
 
       const isEmpty = value === undefined || value === null || value === '';
       if (field.required && isEmpty) {
@@ -215,11 +219,13 @@ class ProductFieldConfigService extends BaseService {
     for (const field of pricingConfig.fields) {
       if (field.visible === false) continue;
       let value =
-        payload.customPricing?.[field.key] !== undefined
+        payload.customPricing?.[field.key] !== undefined && payload.customPricing?.[field.key] !== ''
           ? payload.customPricing[field.key]
-          : field.isSystem
+          : payload[field.key] !== undefined
             ? payload[field.key]
-            : undefined;
+            : field.key === 'unitPrice'
+              ? payload.price
+              : undefined;
 
       const isEmpty = value === undefined || value === null || value === '';
       if (field.required && isEmpty) {

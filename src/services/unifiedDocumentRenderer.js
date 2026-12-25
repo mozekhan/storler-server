@@ -516,10 +516,10 @@ class UnifiedDocumentRenderer {
 
     const imageMap = new Map();
     if (opts.showImages !== false) {
-      const uniqueUrls = [...new Set(items.map((i) => i.imageUrl).filter(Boolean))].slice(0, 80);
+      const uniqueUrls = [...new Set(items.map((i) => i.imageUrl).filter(Boolean))].slice(0, 150);
       for (let i = 0; i < uniqueUrls.length; i += 8) {
         const slice = uniqueUrls.slice(i, i + 8);
-        const loaded = await Promise.all(slice.map((u) => loadPdfImageBuffer(u, 260)));
+        const loaded = await Promise.all(slice.map((u) => loadPdfImageBuffer(u, 480)));
         slice.forEach((u, idx) => {
           if (loaded[idx]) imageMap.set(u, loaded[idx]);
         });
@@ -1764,7 +1764,27 @@ class UnifiedDocumentRenderer {
 
         addLeftBlock('Notes', quotation.notes);
         if (sections.showTermsAndConditions !== false) {
-          addLeftBlock('Terms & Conditions', quotation.termsAndConditions);
+          const termsArr =
+            Array.isArray(quotation.termsList) && quotation.termsList.length > 0
+              ? quotation.termsList.map((t) => String(t || '').trim()).filter(Boolean)
+              : [];
+          const formattedTerms =
+            termsArr.length > 0
+              ? termsArr.map((t, idx) => `${idx + 1}. ${t}`).join('\n')
+              : quotation.termsAndConditions;
+          addLeftBlock('Terms & Conditions', formattedTerms);
+        }
+        const payAcct = quotation.paymentAccountDetails;
+        if (payAcct && (payAcct.bankName || payAcct.accountName || payAcct.accountNumber || payAcct.paymentNote)) {
+          const acctLines = [
+            payAcct.bankName ? `Bank: ${payAcct.bankName}` : '',
+            payAcct.accountName ? `Account Name: ${payAcct.accountName}` : '',
+            payAcct.accountNumber ? `Account Number: ${payAcct.accountNumber}` : '',
+            payAcct.paymentNote ? `Note: ${payAcct.paymentNote}` : '',
+          ]
+            .filter(Boolean)
+            .join('\n');
+          addLeftBlock('Payment Account Details', acctLines);
         }
         addLeftBlock('Payment Instructions', quotation.paymentInstructions || terms.paymentTerms);
         addLeftBlock(
